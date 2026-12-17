@@ -1,0 +1,19 @@
+{
+  "name": "PLCLab 3D: Ladder Logic Simulator",
+  "short_name": "PLCLab 3D",
+  "description": "Interactive 3D industrial PLC ladder logic simulator with real-time 40Hz scan cycle, timing scope, fault lab, and Arduino/IEC 61131-3 code export.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "categories": ["education", "utilities", "productivity"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
