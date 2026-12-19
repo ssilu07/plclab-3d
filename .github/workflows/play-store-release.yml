@@ -99,6 +99,7 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew bundleRelease \
+            --max-workers=2 \
             -PversionCode=${{ steps.version.outputs.version_code }} \
             -PversionName=${{ steps.version.outputs.version_name }}
 
