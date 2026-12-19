@@ -1,5 +1,21 @@
 apply plugin: 'com.android.application'
 
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+def resolveVersionCode = {
+    def raw = project.findProperty("versionCode") ?: System.getenv("ANDROID_VERSION_CODE")
+    return raw ? raw.toString().toInteger() : 1
+}
+
+def resolveVersionName = {
+    def raw = project.findProperty("versionName") ?: System.getenv("ANDROID_VERSION_NAME")
+    return raw ? raw.toString() : "1.0"
+}
+
 def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
 def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
 def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
@@ -13,8 +29,8 @@ android {
     defaultConfig {
         applicationId "com.royals.plclab"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode resolveVersionCode()
+        versionName resolveVersionName()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -24,10 +40,13 @@ android {
     }
     signingConfigs {
         release {
-            storeFile file('plclab3d.jks')
-            storePassword '8750257510'
-            keyAlias 'key0'
-            keyPassword '8750257510'
+            def storePath = System.getenv("ANDROID_KEYSTORE_PATH") ?: keystoreProperties.getProperty("storeFile")
+            if (storePath) {
+                storeFile file(storePath)
+            }
+            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword")
+            keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias")
+            keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword")
         }
     }
     buildTypes {

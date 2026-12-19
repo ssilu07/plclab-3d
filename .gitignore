@@ -31,4 +31,6 @@ dist-ssr
 # Keystores / signing keys
 *.jks
 *.keystore
+android/keystore.properties
+android/local.properties
 
