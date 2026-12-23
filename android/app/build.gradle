@@ -13,7 +13,7 @@ def resolveVersionCode = {
 
 def resolveVersionName = {
     def raw = project.findProperty("versionName") ?: System.getenv("ANDROID_VERSION_NAME")
-    return raw ? raw.toString() : "1.0"
+    return raw ? raw.toString() : "1.1.0"
 }
 
 def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion

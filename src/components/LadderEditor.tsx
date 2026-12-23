@@ -1,11 +1,17 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronRight,
+  Copy,
+  EyeOff,
   GitBranch,
   Layers,
   Plus,
   Redo2,
+  Search,
   Trash2,
   Undo2,
   X,
@@ -34,6 +40,9 @@ import type { FactorySceneId } from '../three/FactoryScenes3D';
 import { FACTORY_SCENE_DESCRIPTORS } from '../three/FactoryScenes3D';
 import { buildTagCatalog } from '../data/PLCProjects';
 import { HapticsBridge } from '../engine/HapticsBridge';
+import { detectCoilConflicts } from '../engine/ladderDiagnostics';
+import { CrossRefDialog } from './CrossRefDialog';
+import { TRANSLATIONS, type Translations } from '../i18n/translations';
 
 interface LadderEditorProps {
   rungs: LadderRung[];
@@ -41,6 +50,7 @@ interface LadderEditorProps {
   sceneId: FactorySceneId;
   canUndo?: boolean;
   canRedo?: boolean;
+  t?: Translations;
   onUndo?: () => void;
   onRedo?: () => void;
   onChangeRungs: (next: LadderRung[]) => void;
@@ -156,6 +166,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
   sceneId,
   canUndo = false,
   canRedo = false,
+  t = TRANSLATIONS.en,
   onUndo,
   onRedo,
   onChangeRungs,
@@ -163,6 +174,10 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
 }) => {
   const [insertTarget, setInsertTarget] = useState<InsertTarget | null>(null);
   const [editTarget, setEditTarget] = useState<EditTarget | null>(null);
+  const [crossRefOpen, setCrossRefOpen] = useState(false);
+  const [crossRefTag, setCrossRefTag] = useState<string>('');
+  const [highlightRungId, setHighlightRungId] = useState<string | null>(null);
+  const rungElementsRef = useRef<Record<string, HTMLDivElement | null>>({});
   const pickerTitleId = useId();
   const inspectorTitleId = useId();
 
@@ -170,6 +185,25 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
     () => buildTagCatalog(sceneId, FACTORY_SCENE_DESCRIPTORS),
     [sceneId]
   );
+
+  const coilDiagnostics = useMemo(() => detectCoilConflicts(rungs), [rungs]);
+
+  const handleOpenCrossRef = (tag = '') => {
+    onPlayClick();
+    setCrossRefTag(tag);
+    setCrossRefOpen(true);
+  };
+
+  const handleJumpToRung = (rungId: string) => {
+    const el = rungElementsRef.current[rungId];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    setHighlightRungId(rungId);
+    window.setTimeout(() => {
+      setHighlightRungId((cur) => (cur === rungId ? null : cur));
+    }, 1800);
+  };
 
   const isRunning = snapshot.running;
   const energized = snapshot.energizedIds;
@@ -298,11 +332,11 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
     onPlayClick();
     HapticsBridge.light();
     const defaultTarget: BitAddress | TimerId | CounterId | WritableNumericTarget =
-      type === 'TON' || type === 'TOF' || type === 'TP'
+      type === 'TON' || type === 'TOF' || type === 'TP' || type === 'RTO'
         ? 'T0'
         : type === 'CTU' || type === 'CTD' || type === 'RES'
           ? 'C0'
-          : type === 'MOVE' || type === 'MATH' || type === 'SCALE'
+          : type === 'MOVE' || type === 'MATH' || type === 'SCALE' || type === 'LIMIT'
             ? 'D0'
             : type === 'PID'
               ? 'QW0'
@@ -312,13 +346,14 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
       id: uid('out'),
       type,
       target: defaultTarget,
-      ...(type === 'TON' || type === 'TOF' || type === 'TP' ? { preset: 3000 } : {}),
+      ...(type === 'TON' || type === 'TOF' || type === 'TP' || type === 'RTO' ? { preset: 3000 } : {}),
       ...(type === 'CTU' || type === 'CTD' ? { preset: 3 } : {}),
       ...(type === 'MOVE' ? { srcA: 'IW0' } : {}),
       ...(type === 'MATH' ? { mathOp: 'ADD', srcA: 'D0', srcB: '1' } : {}),
       ...(type === 'SCALE'
         ? { srcA: 'IW0', scaleInMin: 0, scaleInMax: 1000, scaleOutMin: 0, scaleOutMax: 100 }
         : {}),
+      ...(type === 'LIMIT' ? { srcA: 'D0', limitMin: 0, limitMax: 100 } : {}),
       ...(type === 'PID'
         ? { srcA: 'D0', pidSp: 65, pidKp: 3.5, pidKi: 0.5, pidKd: 0.25, pidOutMin: 0, pidOutMax: 100 }
         : {}),
@@ -348,6 +383,53 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
     onPlayClick();
     HapticsBridge.light();
     onChangeRungs(rungs.filter((r) => r.id !== rungId));
+  };
+
+  const handleToggleBypassRung = (rungId: string) => {
+    onPlayClick();
+    HapticsBridge.light();
+    onChangeRungs(
+      rungs.map((r) => (r.id === rungId ? { ...r, disabled: !r.disabled } : r))
+    );
+  };
+
+  const cloneNodeIds = (node: LadderNode): LadderNode => {
+    if (node.kind === 'element') {
+      return { ...node, id: uid('el') };
+    }
+    return {
+      ...node,
+      id: uid('br'),
+      branches: node.branches.map((leg) => leg.map(cloneNodeIds)),
+    };
+  };
+
+  const handleDuplicateRung = (rungIndex: number) => {
+    onPlayClick();
+    HapticsBridge.light();
+    const orig = rungs[rungIndex];
+    if (!orig) return;
+    const copy: LadderRung = {
+      ...orig,
+      id: uid('rung'),
+      comment: orig.comment ? `${orig.comment} (copy)` : `Rung ${rungIndex + 2} (copy)`,
+      inputChain: orig.inputChain.map(cloneNodeIds),
+      outputs: orig.outputs.map((o) => ({ ...o, id: uid('out') })),
+    };
+    const next = [...rungs];
+    next.splice(rungIndex + 1, 0, copy);
+    onChangeRungs(next);
+  };
+
+  const handleMoveRung = (rungIndex: number, direction: -1 | 1) => {
+    const targetIdx = rungIndex + direction;
+    if (targetIdx < 0 || targetIdx >= rungs.length) return;
+    onPlayClick();
+    HapticsBridge.light();
+    const next = [...rungs];
+    const [moved] = next.splice(rungIndex, 1);
+    next.splice(targetIdx, 0, moved);
+    onChangeRungs(next);
   };
 
   const handleAddBranchLeg = (rungId: string, branchId: string) => {
@@ -470,6 +552,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
     if (el.type === 'NO') return '—[   ]—';
     if (el.type === 'NC') return '—[ / ]—';
     if (el.type === 'P_TRIG') return '—[ P ]—';
+    if (el.type === 'N_TRIG') return '—[ N ]—';
     const rhs = el.cmpRightTag ? el.cmpRightTag : (el.cmpRight ?? 0);
     return `${el.cmpLeft ?? 'C0.CV'} ${el.cmpOp ?? '>='} ${rhs}`;
   };
@@ -621,7 +704,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
   const renderOutputBlock = (rungId: string, out: OutputInstruction) => {
     const rungEnergized = isRunning && energized.has(out.id);
     const coilOn = isRunning && (energized.has(`${out.id}:coil`) || energized.has(`${out.id}:done`));
-    const isTimer = out.type === 'TON' || out.type === 'TOF' || out.type === 'TP';
+    const isTimer = out.type === 'TON' || out.type === 'TOF' || out.type === 'TP' || out.type === 'RTO';
     const isCounter = out.type === 'CTU' || out.type === 'CTD';
 
     if (isTimer) {
@@ -715,7 +798,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
       );
     }
 
-    if (out.type === 'MOVE' || out.type === 'MATH' || out.type === 'SCALE') {
+    if (out.type === 'MOVE' || out.type === 'MATH' || out.type === 'SCALE' || out.type === 'LIMIT') {
       const outLive = readLiveNumeric(out.target);
       return (
         <button
@@ -743,6 +826,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
             {out.type === 'MOVE' && `${out.srcA ?? 'IW0'} → ${out.target}`}
             {out.type === 'MATH' && `${out.srcA ?? 'D0'} ${out.mathOp ?? 'ADD'} ${out.srcB ?? '1'}`}
             {out.type === 'SCALE' && `${out.srcA ?? 'IW0'} [${out.scaleInMin ?? 0}..${out.scaleInMax ?? 1000}]→[${out.scaleOutMin ?? 0}..${out.scaleOutMax ?? 100}]`}
+            {out.type === 'LIMIT' && `${out.srcA ?? 'D0'} clamp [${out.limitMin ?? 0}..${out.limitMax ?? 100}]`}
           </div>
         </button>
       );
@@ -838,9 +922,29 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
           <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
             {rungs.length} {rungs.length === 1 ? 'Rung' : 'Rungs'}
           </span>
+          {coilDiagnostics.conflicts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleOpenCrossRef(coilDiagnostics.conflicts[0].tag)}
+              title={coilDiagnostics.conflicts.map((c) => c.message).join('\n')}
+              className="flex items-center gap-1 rounded border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/30"
+            >
+              <AlertTriangle className="h-3 w-3 text-amber-400" />
+              <span>{coilDiagnostics.conflicts.length} {t.coilWarnings}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleOpenCrossRef('')}
+            title={t.crossRefTitle}
+            className="flex h-8 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 text-[11px] font-semibold text-slate-200 transition hover:border-sky-400 hover:text-sky-200"
+          >
+            <Search className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden sm:inline">{t.crossRef}</span>
+          </button>
           {onUndo && onRedo && (
             <div className="flex items-center gap-1 mr-0.5">
               <button
@@ -880,7 +984,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
             className="hmi-bezel-btn flex h-8 items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25"
           >
             <Plus className="h-3.5 w-3.5" />
-            Add Rung
+            {t.addRung}
           </button>
         </div>
       </div>
@@ -894,19 +998,49 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
       >
         <div className="relative inline-flex min-w-full flex-col gap-3">
           {rungs.map((rung, rIdx) => {
-            const l1On = isRunning && energized.has(`rung:${rung.id}:L1`);
-            const busOn = isRunning && energized.has(`rung:${rung.id}:bus`);
+            const isDisabled = Boolean(rung.disabled);
+            const l1On = !isDisabled && isRunning && energized.has(`rung:${rung.id}:L1`);
+            const busOn = !isDisabled && isRunning && energized.has(`rung:${rung.id}:bus`);
+            const rungConflicts = coilDiagnostics.byRungId[rung.id] ?? [];
+            const isHighlighted = highlightRungId === rung.id;
 
             return (
               <div
                 key={rung.id}
-                className="flex flex-col rounded-xl border border-slate-800/90 bg-slate-900/60 shadow-sm"
+                ref={(el) => {
+                  rungElementsRef.current[rung.id] = el;
+                }}
+                className={`flex flex-col rounded-xl border shadow-sm transition-all ${
+                  isHighlighted
+                    ? 'border-sky-400 bg-sky-950/35 ring-2 ring-sky-400/50'
+                    : isDisabled
+                      ? 'border-dashed border-amber-500/50 bg-slate-900/35 opacity-60'
+                      : rungConflicts.length > 0
+                        ? 'border-amber-500/60 bg-slate-900/65'
+                        : 'border-slate-800/90 bg-slate-900/60'
+                }`}
               >
-                <div className="flex items-center justify-between gap-2 border-b border-slate-800/70 px-3 py-1 text-[11px]">
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/70 px-3 py-1 text-[11px]">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono font-bold text-slate-300 tabular-nums">
                       R{String(rIdx + 1).padStart(2, '0')}
                     </span>
+                    {isDisabled && (
+                      <span className="rounded border border-amber-500/40 bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-black text-amber-300">
+                        {t.bypassed}
+                      </span>
+                    )}
+                    {rungConflicts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenCrossRef(rungConflicts[0].tag)}
+                        title={rungConflicts.map((c) => c.message).join('\n')}
+                        className="flex shrink-0 items-center gap-1 rounded border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-200 hover:bg-amber-500/30"
+                      >
+                        <AlertTriangle className="h-3 w-3 text-amber-400" />
+                        {rungConflicts[0].tag}
+                      </button>
+                    )}
                     <input
                       type="text"
                       value={rung.comment ?? ''}
@@ -921,14 +1055,59 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
                       className="min-w-0 flex-1 bg-transparent text-base text-slate-400 outline-none focus:text-slate-200 sm:text-xs"
                     />
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`Delete Rung ${rIdx + 1}`}
-                    onClick={() => handleDeleteRung(rung.id)}
-                    className="rounded p-1 text-slate-500 transition hover:bg-rose-950/60 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label={t.moveUp}
+                      title={t.moveUp}
+                      disabled={rIdx === 0}
+                      onClick={() => handleMoveRung(rIdx, -1)}
+                      className="rounded p-1 text-slate-500 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t.moveDown}
+                      title={t.moveDown}
+                      disabled={rIdx === rungs.length - 1}
+                      onClick={() => handleMoveRung(rIdx, 1)}
+                      className="rounded p-1 text-slate-500 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-30"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={isDisabled ? t.enableRung : t.bypassRung}
+                      title={isDisabled ? t.enableRung : t.bypassRung}
+                      onClick={() => handleToggleBypassRung(rung.id)}
+                      className={`rounded p-1 transition ${
+                        isDisabled
+                          ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                          : 'text-slate-500 hover:bg-slate-800 hover:text-amber-300'
+                      }`}
+                    >
+                      <EyeOff className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t.duplicateRung}
+                      title={t.duplicateRung}
+                      onClick={() => handleDuplicateRung(rIdx)}
+                      className="rounded p-1 text-slate-500 transition hover:bg-slate-800 hover:text-sky-300"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete Rung ${rIdx + 1}`}
+                      title={t.deleteRung}
+                      onClick={() => handleDeleteRung(rung.id)}
+                      className="rounded p-1 text-slate-500 transition hover:bg-rose-950/60 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex items-stretch px-1 py-2.5">
@@ -1054,8 +1233,16 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => handleInsertCondition('N_TRIG')}
+                className="flex flex-col items-start rounded-xl border border-slate-700 bg-slate-800/80 p-3 text-left hover:border-violet-400"
+              >
+                <span className="font-mono text-sm font-bold text-violet-300">—[ N ]— Edge</span>
+                <span className="mt-1 text-xs text-slate-400">Negative Falling Edge</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handleInsertCondition('CMP')}
-                className="flex flex-col items-start rounded-xl border border-slate-700 bg-slate-800/80 p-3 text-left hover:border-cyan-400"
+                className="col-span-2 flex flex-col items-start rounded-xl border border-slate-700 bg-slate-800/80 p-3 text-left hover:border-cyan-400"
               >
                 <span className="font-mono text-sm font-bold text-cyan-300">[ CMP ]</span>
                 <span className="mt-1 text-xs text-slate-400">Compare IW / D / CV / ET</span>
@@ -1086,12 +1273,14 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
                   { type: 'TON', title: 'TON On-Delay', desc: 'Delay before .DN turns ON', col: 'text-amber-300' },
                   { type: 'TOF', title: 'TOF Off-Delay', desc: 'Hold .DN after input drops', col: 'text-amber-300' },
                   { type: 'TP', title: 'TP Pulse Timer', desc: 'Fixed duration pulse', col: 'text-amber-300' },
+                  { type: 'RTO', title: 'RTO Retentive Timer', desc: 'Retains ET; reset via RES', col: 'text-amber-300' },
                   { type: 'CTU', title: 'CTU Count Up', desc: 'Increment on rising edge', col: 'text-cyan-300' },
                   { type: 'CTD', title: 'CTD Count Down', desc: 'Decrement on rising edge', col: 'text-cyan-300' },
                   { type: 'RES', title: 'RES Reset', desc: 'Reset Counter / Timer / Reg', col: 'text-violet-300' },
                   { type: 'MOVE', title: 'MOVE Register', desc: 'Copy IW/D value to D/QW', col: 'text-sky-300' },
                   { type: 'MATH', title: 'MATH (ADD/SUB/MUL/DIV)', desc: 'Arithmetic on D/IW/QW', col: 'text-sky-300' },
                   { type: 'SCALE', title: 'SCALE Analog Map', desc: 'Map raw IW0 -> 0..100%', col: 'text-cyan-300' },
+                  { type: 'LIMIT', title: 'LIMIT Clamp', desc: 'Clamp value to [MIN..MAX]', col: 'text-cyan-300' },
                   { type: 'PID', title: 'PID Closed-Loop', desc: 'SP/PV feedback -> QW0', col: 'text-amber-300' },
                 ] as const
               ).map((item) => (
@@ -1154,8 +1343,8 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
                     <div className="mb-1.5 text-xs font-semibold text-slate-400">
                       Instruction Type
                     </div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {(['NO', 'NC', 'P_TRIG', 'CMP'] as InputConditionType[]).map((t) => (
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {(['NO', 'NC', 'P_TRIG', 'N_TRIG', 'CMP'] as InputConditionType[]).map((t) => (
                         <button
                           key={t}
                           type="button"
@@ -1299,7 +1488,8 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
                 <>
                   {editTarget.output.type === 'TON' ||
                   editTarget.output.type === 'TOF' ||
-                  editTarget.output.type === 'TP' ? (
+                  editTarget.output.type === 'TP' ||
+                  editTarget.output.type === 'RTO' ? (
                     <div className="space-y-3">
                       <div>
                         <div className="mb-1.5 text-xs font-semibold text-slate-400">
@@ -1444,7 +1634,8 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
                     </div>
                   ) : editTarget.output.type === 'MOVE' ||
                     editTarget.output.type === 'MATH' ||
-                    editTarget.output.type === 'SCALE' ? (
+                    editTarget.output.type === 'SCALE' ||
+                    editTarget.output.type === 'LIMIT' ? (
                     <div className="space-y-3">
                       {editTarget.output.type === 'MATH' && (
                         <div>
@@ -1590,6 +1781,39 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
                                 handleUpdateOutput(editTarget.rungId, {
                                   ...editTarget.output,
                                   scaleOutMax: Number(e.target.value),
+                                })
+                              }
+                              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-base sm:text-xs"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {editTarget.output.type === 'LIMIT' && (
+                        <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
+                          <div>
+                            <label className="block text-[10px] text-slate-400">MIN BOUND</label>
+                            <input
+                              type="number"
+                              value={editTarget.output.limitMin ?? 0}
+                              onChange={(e) =>
+                                handleUpdateOutput(editTarget.rungId, {
+                                  ...editTarget.output,
+                                  limitMin: Number(e.target.value),
+                                })
+                              }
+                              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-base sm:text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400">MAX BOUND</label>
+                            <input
+                              type="number"
+                              value={editTarget.output.limitMax ?? 100}
+                              onChange={(e) =>
+                                handleUpdateOutput(editTarget.rungId, {
+                                  ...editTarget.output,
+                                  limitMax: Number(e.target.value),
                                 })
                               }
                               className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-base sm:text-xs"
@@ -1811,6 +2035,16 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
           </div>
         )}
       </NativeModalDialog>
+
+      <CrossRefDialog
+        open={crossRefOpen}
+        onClose={() => setCrossRefOpen(false)}
+        rungs={rungs}
+        initialTag={crossRefTag}
+        tagLabels={flatLabels}
+        t={t}
+        onJumpToRung={handleJumpToRung}
+      />
     </div>
   );
 };

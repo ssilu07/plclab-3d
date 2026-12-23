@@ -24,6 +24,12 @@ export interface ChallengeTelemetry {
   cardboardCratesPassed: number;
   cardboardCratesWronglyPushed: number;
   elapsedRunSeconds: number;
+  pidStableSeconds: number;
+  sawTrafficNsGreen: boolean;
+  sawTrafficEwGreen: boolean;
+  trafficConflictDetected: boolean;
+  injectedMissionFault: string | null;
+  diagnosedMissionFaultCorrectly: boolean;
 }
 
 export interface PLCChallengeMission {
@@ -55,6 +61,12 @@ export const INITIAL_TELEMETRY: ChallengeTelemetry = {
   cardboardCratesPassed: 0,
   cardboardCratesWronglyPushed: 0,
   elapsedRunSeconds: 0,
+  pidStableSeconds: 0,
+  sawTrafficNsGreen: false,
+  sawTrafficEwGreen: false,
+  trafficConflictDetected: false,
+  injectedMissionFault: null,
+  diagnosedMissionFaultCorrectly: false,
 };
 
 export const DEMO_PROJECTS: PLCProjectPreset[] = [
@@ -707,6 +719,198 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
         passed: false,
         stars: 2,
         statusText: `Metal sorted: ${tel.metalCratesSorted}/2 • Cardboard passed: ${tel.cardboardCratesPassed}/2`,
+      };
+    },
+  },
+  {
+    id: 'mission-7',
+    number: 7,
+    title: 'PID Tank Level Hold (65%)',
+    sceneId: 'tank',
+    goal: 'Use SCALE (IW0 → D0) and PID (SP=65, PV=D0 → QW0) to hold the Tank Level stably at 65% ± 4% for 6 seconds.',
+    hint: 'Add an unconditional SCALE rung mapping IW0 [0..1000] to D0 [0..100], and a PID rung with SP=65, PV=D0, Kp=3.6, Ki=0.55, Kd=0.3 targeting QW0.',
+    starterRungs: [
+      {
+        id: 'm7-r1',
+        comment: 'Scale raw IW0 (0..1000) into D0 (0..100%)',
+        inputChain: [],
+        outputs: [
+          {
+            id: 'm7-o1',
+            type: 'SCALE',
+            target: 'D0',
+            srcA: 'IW0',
+            scaleInMin: 0,
+            scaleInMax: 1000,
+            scaleOutMin: 0,
+            scaleOutMax: 100,
+          },
+        ],
+      },
+      {
+        id: 'm7-r2',
+        comment: 'Add PID block targeting QW0 with SP=65 & PV=D0',
+        inputChain: [],
+        outputs: [
+          {
+            id: 'm7-o2',
+            type: 'PID',
+            target: 'QW0',
+            srcA: 'D0',
+            pidSp: 65,
+            pidKp: 3.0,
+            pidKi: 0.4,
+            pidKd: 0.2,
+            pidOutMin: 0,
+            pidOutMax: 100,
+          },
+        ],
+      },
+    ],
+    checkCompleted: (snap, tel, rungs) => {
+      const hasScale = rungs.some((r) => !r.disabled && r.outputs.some((o) => o.type === 'SCALE'));
+      const hasPid = rungs.some((r) => !r.disabled && r.outputs.some((o) => o.type === 'PID' && o.target === 'QW0'));
+      const levelPct = (snap.analogInputs[0] ?? 0) / 10;
+      if (hasScale && hasPid && tel.pidStableSeconds >= 6) {
+        return {
+          passed: true,
+          stars: 3,
+          statusText: `PID locked at ${levelPct.toFixed(1)}% for ${tel.pidStableSeconds.toFixed(1)}s!`,
+        };
+      }
+      if (!hasScale || !hasPid) {
+        return {
+          passed: false,
+          stars: 1,
+          statusText: 'Add enabled SCALE (→D0) and PID (→QW0) blocks, then press RUN.',
+        };
+      }
+      return {
+        passed: false,
+        stars: tel.pidStableSeconds >= 2 ? 2 : 1,
+        statusText: `Level: ${levelPct.toFixed(1)}% (target 61–69%) • Stable: ${tel.pidStableSeconds.toFixed(1)}s / 6.0s`,
+      };
+    },
+  },
+  {
+    id: 'mission-8',
+    number: 8,
+    title: 'Smart Traffic Light Sequencer',
+    sceneId: 'traffic',
+    goal: 'Cycle NS Green (Q0.2) and EW Green (Q0.5) safely using cascading TON timers with ZERO simultaneous NS+EW Green conflict.',
+    hint: 'Use TON T0..T3 in sequence so Q0.2 (NS Green) runs while T0 is timing, and Q0.5 (EW Green) runs only after T1.DN and before T2.DN.',
+    starterRungs: [
+      {
+        id: 'm8-r1',
+        comment: 'Phase 1 Timer: N/S Green (4.0s)',
+        inputChain: [{ kind: 'element', id: 'm8-e1', type: 'NC', tag: 'T3.DN' }],
+        outputs: [{ id: 'm8-o1', type: 'TON', target: 'T0', preset: 4000 }],
+      },
+      {
+        id: 'm8-r2',
+        comment: 'Phase 2 Timer: N/S Yellow (1.5s)',
+        inputChain: [{ kind: 'element', id: 'm8-e2', type: 'NO', tag: 'T0.DN' }],
+        outputs: [{ id: 'm8-o2', type: 'TON', target: 'T1', preset: 1500 }],
+      },
+      {
+        id: 'm8-r3',
+        comment: 'Phase 3 Timer: E/W Green (4.0s)',
+        inputChain: [{ kind: 'element', id: 'm8-e3', type: 'NO', tag: 'T1.DN' }],
+        outputs: [{ id: 'm8-o3', type: 'TON', target: 'T2', preset: 4000 }],
+      },
+      {
+        id: 'm8-r4',
+        comment: 'Phase 4 Timer: E/W Yellow (1.5s)',
+        inputChain: [{ kind: 'element', id: 'm8-e4', type: 'NO', tag: 'T2.DN' }],
+        outputs: [{ id: 'm8-o4', type: 'TON', target: 'T3', preset: 1500 }],
+      },
+      {
+        id: 'm8-r5',
+        comment: 'N/S Green (Q0.2)',
+        inputChain: [{ kind: 'element', id: 'm8-e5', type: 'NC', tag: 'T0.DN' }],
+        outputs: [{ id: 'm8-o5', type: 'OTE', target: 'Q0.2' }],
+      },
+      {
+        id: 'm8-r6',
+        comment: 'E/W Green (Q0.5)',
+        inputChain: [
+          { kind: 'element', id: 'm8-e6', type: 'NO', tag: 'T1.DN' },
+          { kind: 'element', id: 'm8-e7', type: 'NC', tag: 'T2.DN' },
+        ],
+        outputs: [{ id: 'm8-o6', type: 'OTE', target: 'Q0.5' }],
+      },
+    ],
+    checkCompleted: (_snap, tel, rungs) => {
+      if (tel.trafficConflictDetected) {
+        return {
+          passed: false,
+          stars: 1,
+          statusText: 'CONFLICT! NS Green (Q0.2) & EW Green (Q0.5) were ON together!',
+        };
+      }
+      const timerCount = rungs.reduce(
+        (acc, r) => acc + (r.disabled ? 0 : r.outputs.filter((o) => o.type === 'TON' || o.type === 'TOF' || o.type === 'TP').length),
+        0
+      );
+      if (tel.sawTrafficNsGreen && tel.sawTrafficEwGreen && timerCount >= 2) {
+        return {
+          passed: true,
+          stars: 3,
+          statusText: 'Safe NS & EW green phases verified with zero conflicts!',
+        };
+      }
+      return {
+        passed: false,
+        stars: tel.sawTrafficNsGreen || tel.sawTrafficEwGreen ? 2 : 1,
+        statusText: `NS Green: ${tel.sawTrafficNsGreen ? 'OK' : 'Wait'} • EW Green: ${tel.sawTrafficEwGreen ? 'OK' : 'Wait'} • Conflicts: 0`,
+      };
+    },
+  },
+  {
+    id: 'mission-9',
+    number: 9,
+    title: 'Fault Diagnostics Lab',
+    sceneId: 'conveyor',
+    goal: 'A hidden field fault has been injected! Use the Timing Scope, Force Debug, and live 3D inspection to identify the faulty device and select it below.',
+    hint: 'Compare PLC coils (green) vs 3D behavior, and watch I0.1, I0.2, I0.4 traces in the Timing Scope while running the conveyor.',
+    starterRungs: [
+      {
+        id: 'm9-r1',
+        comment: 'Conveyor Latch (Start I0.0 / Stop I0.1)',
+        inputChain: [
+          {
+            kind: 'branch',
+            id: 'm9-b1',
+            branches: [
+              [{ kind: 'element', id: 'm9-e1', type: 'NO', tag: 'I0.0' }],
+              [{ kind: 'element', id: 'm9-e2', type: 'NO', tag: 'Q0.0' }],
+            ],
+          },
+          { kind: 'element', id: 'm9-e3', type: 'NC', tag: 'I0.1' },
+        ],
+        outputs: [{ id: 'm9-o1', type: 'OTE', target: 'Q0.0' }],
+      },
+      {
+        id: 'm9-r2',
+        comment: 'IR Sensor I0.2 triggers Pusher Q0.2 for testing',
+        inputChain: [{ kind: 'element', id: 'm9-e4', type: 'NO', tag: 'I0.2' }],
+        outputs: [{ id: 'm9-o2', type: 'OTE', target: 'Q0.2' }],
+      },
+    ],
+    checkCompleted: (_snap, tel) => {
+      if (tel.diagnosedMissionFaultCorrectly) {
+        return {
+          passed: true,
+          stars: 3,
+          statusText: 'Fault accurately diagnosed and cleared!',
+        };
+      }
+      return {
+        passed: false,
+        stars: 1,
+        statusText: tel.injectedMissionFault
+          ? 'Hidden fault active! Inspect Timing Scope & Force Debug, then choose the fault.'
+          : 'Press RUN to begin inspecting live signals.',
       };
     },
   },

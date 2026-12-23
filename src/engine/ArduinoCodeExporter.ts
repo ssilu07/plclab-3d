@@ -71,6 +71,10 @@ function compileCondition(el: ConditionElement, edgeIndexRef: { n: number }): st
     const idx = edgeIndexRef.n++;
     return `risingEdge(${v}, prevEdge[${idx}])`;
   }
+  if (el.type === 'N_TRIG') {
+    const idx = edgeIndexRef.n++;
+    return `fallingEdge(${v}, prevEdge[${idx}])`;
+  }
   return 'false';
 }
 
@@ -92,6 +96,7 @@ function collectMetadata(rungs: LadderRung[]) {
   const usedPIDs: string[] = [];
   let usesAnalog = false;
   let edgeCount = 0;
+  let usesFallingEdge = false;
 
   const checkNumeric = (val?: string) => {
     if (!val) return;
@@ -104,6 +109,10 @@ function collectMetadata(rungs: LadderRung[]) {
     for (const n of nodes) {
       if (n.kind === 'element') {
         if (n.type === 'P_TRIG') edgeCount++;
+        if (n.type === 'N_TRIG') {
+          edgeCount++;
+          usesFallingEdge = true;
+        }
         if (n.type === 'CMP') {
           checkNumeric(n.cmpLeft);
           checkNumeric(n.cmpRightTag);
@@ -121,7 +130,7 @@ function collectMetadata(rungs: LadderRung[]) {
       checkNumeric(o.srcA);
       checkNumeric(o.srcB);
       checkNumeric(o.pidSpTag);
-      if (o.type === 'TON' || o.type === 'TOF' || o.type === 'TP') {
+      if (o.type === 'TON' || o.type === 'TOF' || o.type === 'TP' || o.type === 'RTO') {
         usedTimers.set(o.target, { type: o.type, pt: o.preset ?? 3000 });
       } else if (o.type === 'CTU' || o.type === 'CTD') {
         usedCounters.set(o.target, { pv: o.preset ?? 3 });
@@ -132,13 +141,13 @@ function collectMetadata(rungs: LadderRung[]) {
       } else if (o.type === 'PID') {
         usedPIDs.push(o.id);
         usesAnalog = true;
-      } else if (o.type === 'MOVE' || o.type === 'MATH' || o.type === 'SCALE') {
+      } else if (o.type === 'MOVE' || o.type === 'MATH' || o.type === 'SCALE' || o.type === 'LIMIT') {
         usesAnalog = true;
       }
     }
   }
 
-  return { usedTimers, usedCounters, usedPIDs, usesAnalog, edgeCount };
+  return { usedTimers, usedCounters, usedPIDs, usesAnalog, edgeCount, usesFallingEdge };
 }
 
 function emitOutputStatements(out: OutputInstruction, rungVar: string, pidIndexMap: Map<string, number>): string[] {
@@ -156,6 +165,9 @@ function emitOutputStatements(out: OutputInstruction, rungVar: string, pidIndexM
       break;
     case 'TON':
       lines.push(`  updateTON(${rungVar}, ${out.target}_ET, ${out.target}_DN, ${out.target}_PT, dt);`);
+      break;
+    case 'RTO':
+      lines.push(`  updateRTO(${rungVar}, ${out.target}_ET, ${out.target}_DN, ${out.target}_PT, dt);`);
       break;
     case 'TOF':
       lines.push(`  updateTOF(${rungVar}, ${out.target}_ET, ${out.target}_DN, ${out.target}_PREV, ${out.target}_RUN, ${out.target}_PT, dt);`);
@@ -212,6 +224,13 @@ function emitOutputStatements(out: OutputInstruction, rungVar: string, pidIndexM
       );
       break;
     }
+    case 'LIMIT': {
+      const src = numericExpr(out.srcA, 'D0');
+      const lo = out.limitMin ?? 0;
+      const hi = out.limitMax ?? 100;
+      lines.push(`  if (${rungVar}) ${t} = constrain((float)(${src}), ${lo}.0f, ${hi}.0f);`);
+      break;
+    }
     case 'PID': {
       const pidIdx = pidIndexMap.get(out.id) ?? 0;
       const sp = out.pidSpTag ? numericExpr(out.pidSpTag, String(out.pidSp ?? 65)) : String(out.pidSp ?? 65);
@@ -235,7 +254,7 @@ export function exportLadderToArduinoCpp(
   projectName: string,
   tagLabels: Record<string, string> = {}
 ): string {
-  const { usedTimers, usedCounters, usedPIDs, usesAnalog, edgeCount } = collectMetadata(rungs);
+  const { usedTimers, usedCounters, usedPIDs, usesAnalog, edgeCount, usesFallingEdge } = collectMetadata(rungs);
   const edgeIndexRef = { n: 0 };
   const pidIndexMap = new Map<string, number>();
   usedPIDs.forEach((id, i) => pidIndexMap.set(id, i));
@@ -316,6 +335,13 @@ export function exportLadderToArduinoCpp(
     lines.push(`  prev = signal;`);
     lines.push(`  return trig;`);
     lines.push(`}`);
+    if (usesFallingEdge) {
+      lines.push(`bool fallingEdge(bool signal, bool &prev) {`);
+      lines.push(`  bool trig = !signal && prev;`);
+      lines.push(`  prev = signal;`);
+      lines.push(`  return trig;`);
+      lines.push(`}`);
+    }
     lines.push(``);
   }
 
@@ -348,6 +374,10 @@ export function exportLadderToArduinoCpp(
     lines.push(`void updateTON(bool in, unsigned long &et, bool &dn, unsigned long pt, unsigned long dt) {`);
     lines.push(`  if (in) { et = min(pt, et + dt); dn = (et >= pt); }`);
     lines.push(`  else { et = 0; dn = false; }`);
+    lines.push(`}`);
+    lines.push(`void updateRTO(bool in, unsigned long &et, bool &dn, unsigned long pt, unsigned long dt) {`);
+    lines.push(`  if (in) { et = min(pt, et + dt); }`);
+    lines.push(`  dn = (et >= pt);`);
     lines.push(`}`);
     lines.push(`void updateTOF(bool in, unsigned long &et, bool &dn, bool &prev, bool &run, unsigned long pt, unsigned long dt) {`);
     lines.push(`  if (in) { et = 0; dn = true; run = false; }`);
@@ -399,6 +429,11 @@ export function exportLadderToArduinoCpp(
 
   rungs.forEach((rung, idx) => {
     const rungNum = idx + 1;
+    if (rung.disabled) {
+      lines.push(`  // Rung ${rungNum} [BYPASSED]${rung.comment ? `: ${rung.comment}` : ''}`);
+      lines.push(``);
+      return;
+    }
     const rungVar = `rung${rungNum}_power`;
     const expr = compileChain(rung.inputChain, edgeIndexRef);
     lines.push(`  // Rung ${rungNum}${rung.comment ? `: ${rung.comment}` : ''}`);

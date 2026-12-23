@@ -41,6 +41,10 @@ function compileStCond(el: ConditionElement, edgeIdxRef: { n: number }): string 
     const idx = edgeIdxRef.n++;
     return `R_TRIG_${idx}.Q`;
   }
+  if (el.type === 'N_TRIG') {
+    const idx = edgeIdxRef.n++;
+    return `F_TRIG_${idx}.Q`;
+  }
   return 'FALSE';
 }
 
@@ -64,6 +68,9 @@ function collectTriggerCalls(
       if (n.type === 'P_TRIG') {
         const idx = edgeIdxRef.n++;
         outLines.push(`R_TRIG_${idx}(CLK := ${stVar(n.tag)});`);
+      } else if (n.type === 'N_TRIG') {
+        const idx = edgeIdxRef.n++;
+        outLines.push(`F_TRIG_${idx}(CLK := ${stVar(n.tag)});`);
       }
     } else {
       n.branches.forEach((leg) => collectTriggerCalls(leg, edgeIdxRef, outLines));
@@ -79,12 +86,14 @@ export function exportLadderToStructuredText(
   const usedTimers = new Map<string, { type: string; pt: number }>();
   const usedCounters = new Map<string, { pv: number }>();
   const usedPids: string[] = [];
-  let totalTriggers = 0;
+  let totalRTriggers = 0;
+  let totalFTriggers = 0;
 
   const scanNodes = (nodes: LadderNode[]) => {
     for (const n of nodes) {
       if (n.kind === 'element') {
-        if (n.type === 'P_TRIG') totalTriggers++;
+        if (n.type === 'P_TRIG') totalRTriggers++;
+        if (n.type === 'N_TRIG') totalFTriggers++;
       } else {
         n.branches.forEach(scanNodes);
       }
@@ -94,7 +103,7 @@ export function exportLadderToStructuredText(
   for (const r of rungs) {
     scanNodes(r.inputChain);
     for (const o of r.outputs) {
-      if (o.type === 'TON' || o.type === 'TOF' || o.type === 'TP') {
+      if (o.type === 'TON' || o.type === 'TOF' || o.type === 'TP' || o.type === 'RTO') {
         usedTimers.set(o.target, { type: o.type, pt: o.preset ?? 3000 });
       } else if (o.type === 'CTU' || o.type === 'CTD') {
         usedCounters.set(o.target, { pv: o.preset ?? 3 });
@@ -140,8 +149,11 @@ export function exportLadderToStructuredText(
   for (const [id] of usedCounters.entries()) {
     lines.push(`  ${id} : CTU;`);
   }
-  for (let i = 0; i < totalTriggers; i++) {
+  for (let i = 0; i < totalRTriggers; i++) {
     lines.push(`  R_TRIG_${i} : R_TRIG;`);
+  }
+  for (let i = 0; i < totalFTriggers; i++) {
+    lines.push(`  F_TRIG_${i} : F_TRIG;`);
   }
   usedPids.forEach((_, idx) => {
     lines.push(`  PID_${idx} : PID_COMPACT;`);
@@ -158,6 +170,11 @@ export function exportLadderToStructuredText(
 
   rungs.forEach((rung, idx) => {
     const rNum = idx + 1;
+    if (rung.disabled) {
+      lines.push(`(* Rung ${rNum} [BYPASSED]${rung.comment ? `: ${rung.comment}` : ''} *)`);
+      lines.push(``);
+      return;
+    }
     lines.push(`(* Rung ${rNum}${rung.comment ? `: ${rung.comment}` : ''} *)`);
     collectTriggerCalls(rung.inputChain, trigCallRef, lines);
     const expr = compileStChain(rung.inputChain, trigEvalRef);
@@ -194,6 +211,10 @@ function emitStOutput(
     case 'TON':
     case 'TOF':
     case 'TP':
+      lines.push(`${out.target}(IN := ${bVar}, PT := T#${out.preset ?? 3000}ms);`);
+      break;
+    case 'RTO':
+      lines.push(`(* Retentive Timer On-Delay (reset via RES) *)`);
       lines.push(`${out.target}(IN := ${bVar}, PT := T#${out.preset ?? 3000}ms);`);
       break;
     case 'CTU':
@@ -235,6 +256,13 @@ function emitStOutput(
       lines.push(
         `IF ${bVar} THEN ${t} := LIMIT(${outMin}.0, ${outMin}.0 + ((${x} - ${inMin}.0) / ${Math.max(1, inMax - inMin)}.0) * ${outMax - outMin}.0, ${outMax}.0); END_IF;`
       );
+      break;
+    }
+    case 'LIMIT': {
+      const x = stNum(out.srcA, 'D0');
+      const lo = out.limitMin ?? 0;
+      const hi = out.limitMax ?? 100;
+      lines.push(`IF ${bVar} THEN ${t} := LIMIT(${lo}.0, ${x}, ${hi}.0); END_IF;`);
       break;
     }
     case 'PID': {

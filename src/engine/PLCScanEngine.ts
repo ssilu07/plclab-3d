@@ -30,7 +30,7 @@ export type WritableNumericTarget = DataRegisterAddress | AnalogOutputAddress;
 
 export type ForceMode = 'AUTO' | 'FORCE_ON' | 'FORCE_OFF';
 
-export type InputConditionType = 'NO' | 'NC' | 'P_TRIG' | 'CMP';
+export type InputConditionType = 'NO' | 'NC' | 'P_TRIG' | 'N_TRIG' | 'CMP';
 export type CmpOperator = '>=' | '<=' | '==' | '!=' | '>' | '<';
 export type CmpOperand = NumericOperand;
 
@@ -130,12 +130,14 @@ export type OutputInstructionType =
   | 'TON'
   | 'TOF'
   | 'TP'
+  | 'RTO'
   | 'CTU'
   | 'CTD'
   | 'RES'
   | 'MOVE'
   | 'MATH'
   | 'SCALE'
+  | 'LIMIT'
   | 'PID';
 
 export interface OutputInstruction {
@@ -156,6 +158,9 @@ export interface OutputInstruction {
   scaleInMax?: number;
   scaleOutMin?: number;
   scaleOutMax?: number;
+  /** LIMIT bounds */
+  limitMin?: number;
+  limitMax?: number;
   /** PID tuning & setpoint */
   pidSp?: number;
   pidSpTag?: string;
@@ -169,13 +174,14 @@ export interface OutputInstruction {
 export interface LadderRung {
   id: string;
   comment?: string;
+  disabled?: boolean;
   inputChain: LadderNode[];
   outputs: OutputInstruction[];
 }
 
 export interface TimerState {
   id: TimerId;
-  type: 'TON' | 'TOF' | 'TP';
+  type: 'TON' | 'TOF' | 'TP' | 'RTO';
   pt: number; // ms
   et: number; // ms
   in: boolean;
@@ -554,6 +560,11 @@ export class PLCScanEngine {
       this.prevEdgeValues.set(el.id, raw);
       return raw && !prev;
     }
+    if (el.type === 'N_TRIG') {
+      const prev = this.prevEdgeValues.get(el.id) ?? false;
+      this.prevEdgeValues.set(el.id, raw);
+      return !raw && prev;
+    }
     return false;
   }
 
@@ -650,7 +661,8 @@ export class PLCScanEngine {
       }
       case 'TON':
       case 'TOF':
-      case 'TP': {
+      case 'TP':
+      case 'RTO': {
         const timerId = out.target as TimerId;
         const t = this.timers[timerId];
         if (!t) break;
@@ -669,6 +681,16 @@ export class PLCScanEngine {
             t.et = 0;
             t.dn = false;
             t.running = false;
+          }
+        } else if (out.type === 'RTO') {
+          // Retentive Timer On-Delay: retains elapsed time when IN goes FALSE; reset only via RES
+          if (rungPower) {
+            t.et = Math.min(t.pt, t.et + deltaMs);
+            t.dn = t.et >= t.pt;
+            t.running = !t.dn;
+          } else {
+            t.running = false;
+            t.dn = t.et >= t.pt;
           }
         } else if (out.type === 'TOF') {
           if (rungPower) {
@@ -803,6 +825,19 @@ export class PLCScanEngine {
         }
         break;
       }
+      case 'LIMIT': {
+        if (rungPower) {
+          const val = this.readNumeric(out.srcA ?? 'D0', 0);
+          const lo = out.limitMin ?? 0;
+          const hi = out.limitMax ?? 100;
+          const minBound = Math.min(lo, hi);
+          const maxBound = Math.max(lo, hi);
+          const clamped = Math.max(minBound, Math.min(maxBound, val));
+          this.writeNumeric(out.target, clamped);
+          nextEnergized.add(`${out.id}:done`);
+        }
+        break;
+      }
       case 'PID': {
         const dtSec = Math.max(0.005, deltaMs / 1000);
         const state = this.pidStates.get(out.id) ?? {
@@ -871,7 +906,7 @@ export class PLCScanEngine {
   /**
    * Executes one deterministic PLC scan cycle:
    * 1. Input Image Scan
-   * 2. Ladder Program Rung Evaluation (Left-to-Right, Top-to-Bottom)
+   * 2. Ladder Program Rung Evaluation (Left-to-Right, Top-to-Bottom, skipping disabled rungs)
    * 3. Output Image & Live Power-Flow Snapshot
    */
   public step(explicitDeltaMs?: number): PLCSnapshot {
@@ -890,10 +925,29 @@ export class PLCScanEngine {
           : this.configuredScanRateMs;
     this.lastTickPerf = startPerf;
 
+    return this.executeScanBody(deltaMs, startPerf);
+  }
+
+  /**
+   * Single-Step Debug Scan: runs exactly ONE deterministic scan cycle while
+   * keeping the PLC paused (running === false) so students can inspect
+   * P_TRIG, N_TRIG, CTU, timers, and rung order frame by frame.
+   */
+  public stepOnce(explicitDeltaMs?: number): PLCSnapshot {
+    const startPerf = performance.now();
+    this.refreshInputImage();
+    const deltaMs = explicitDeltaMs !== undefined ? explicitDeltaMs : this.configuredScanRateMs;
+    return this.executeScanBody(deltaMs, startPerf);
+  }
+
+  private executeScanBody(deltaMs: number, startPerf: number): PLCSnapshot {
     const nextEnergized = new Set<string>();
     const nextActive = new Set<string>();
 
     for (const rung of this.rungs) {
+      if (rung.disabled) {
+        continue;
+      }
       nextEnergized.add(`rung:${rung.id}:L1`);
       const rungPower = this.evaluateChain(
         rung.inputChain,

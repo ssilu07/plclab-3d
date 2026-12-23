@@ -10,6 +10,13 @@ import {
 } from './engine/PLCScanEngine';
 import { PLCAudioSynth } from './engine/PLCAudioSynth';
 import { WebSerialBridge } from './engine/WebSerialBridge';
+import { WebSocketHardwareBridge } from './engine/WebSocketHardwareBridge';
+import {
+  LOCALE_STORAGE_KEY,
+  TRANSLATIONS,
+  loadSavedLocale,
+  type Locale,
+} from './i18n/translations';
 import {
   decodeProjectFromHash,
   encodeProjectToHash,
@@ -133,6 +140,8 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [confettiActive, setConfettiActive] = useState(false);
   const [serialConnected, setSerialConnected] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [locale, setLocale] = useState<Locale>(() => loadSavedLocale());
   const [contextLost, setContextLost] = useState(false);
   const [hintDismissed, setHintDismissed] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -161,6 +170,13 @@ export default function App() {
   if (!serialRef.current) {
     serialRef.current = new WebSerialBridge();
   }
+
+  const wsRef = useRef<WebSocketHardwareBridge | null>(null);
+  if (!wsRef.current) {
+    wsRef.current = new WebSocketHardwareBridge();
+  }
+
+  const t = TRANSLATIONS[locale];
 
   const [snapshot, setSnapshot] = useState<PLCSnapshot>(() => engineRef.current!.getSnapshot());
   const scopeSamplesRef = useRef<ScopeSample[]>([]);
@@ -320,6 +336,7 @@ export default function App() {
       threeRef.current = null;
       audio.dispose();
       void serialRef.current?.disconnect();
+      wsRef.current?.disconnect();
     };
     // Run once on mount; scene switches call threeRef.current.loadScene
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -340,9 +357,12 @@ export default function App() {
         buf.splice(0, buf.length - MAX_SCOPE_SAMPLES);
       }
 
-      // Stream to USB Web Serial hardware if connected
+      // Stream to USB Web Serial or Wi-Fi WebSocket hardware if connected
       if (serialRef.current?.isConnected()) {
         void serialRef.current.sendOutputs(snap.outputs, snap.analogOutputs);
+      }
+      if (wsRef.current?.isConnected()) {
+        wsRef.current.sendOutputs(snap.outputs, snap.analogOutputs);
       }
 
       // Update challenge telemetry when mission is active
@@ -383,6 +403,23 @@ export default function App() {
         }
         if (snap.inputs[4] && !snap.outputs[1]) {
           tel.sawGateCloseBlockedByPhotoEye = true;
+        }
+        // Mission 7: PID tank level hold (65% ± 4% for 6s)
+        const levelPct = (snap.analogInputs[0] ?? 0) / 10;
+        if (Math.abs(levelPct - 65) <= 4 && (snap.analogOutputs[0] ?? 0) >= 0) {
+          tel.pidStableSeconds += snap.configuredScanRateMs / 1000;
+        } else {
+          tel.pidStableSeconds = Math.max(0, tel.pidStableSeconds - snap.configuredScanRateMs / 2000);
+        }
+        // Mission 8: Smart traffic light sequencer (NS Q0.2 vs EW Q0.5)
+        if (snap.outputs[2] && snap.outputs[5]) {
+          tel.trafficConflictDetected = true;
+        }
+        if (snap.outputs[2] && !snap.outputs[5]) {
+          tel.sawTrafficNsGreen = true;
+        }
+        if (snap.outputs[5] && !snap.outputs[2]) {
+          tel.sawTrafficEwGreen = true;
         }
       }
 
@@ -447,6 +484,83 @@ export default function App() {
     threeRef.current?.applySnapshot(snap);
     setSnapshot(snap);
   }, []);
+
+  const handleStepOnce = useCallback(() => {
+    audioRef.current?.unlock();
+    audioRef.current?.playUiClick();
+    HapticsBridge.light();
+    const engine = engineRef.current!;
+    // Pause continuous scan first if currently running
+    if (engine.isRunning()) {
+      engine.setRunning(false);
+      audioRef.current?.setMotorHum(false);
+      audioRef.current?.setAlarmBuzzer(false);
+    }
+    const snap = engine.stepOnce(engine.getScanRateMs());
+    threeRef.current?.applySnapshot(snap);
+    const buf = scopeSamplesRef.current;
+    buf.push(extractSample(snap, performance.now()));
+    if (buf.length > MAX_SCOPE_SAMPLES) {
+      buf.splice(0, buf.length - MAX_SCOPE_SAMPLES);
+    }
+    prevSnapRef.current = snap;
+    setSnapshot(snap);
+    showToast(`Executed scan #${snap.scanCount} (+${snap.configuredScanRateMs}ms)`);
+  }, [showToast]);
+
+  const handleToggleWs = useCallback(async () => {
+    audioRef.current?.playUiClick();
+    const bridge = wsRef.current!;
+    if (bridge.isConnected()) {
+      bridge.disconnect();
+      setWsConnected(false);
+      showToast('ESP32 Wi-Fi WebSocket disconnected');
+      return;
+    }
+    const url = window.prompt(
+      'Enter ESP32 WebSocket URL (e.g. ws://192.168.4.1:81):',
+      'ws://192.168.4.1:81'
+    );
+    if (!url) return;
+    const ok = await bridge.connect(
+      url,
+      (frame) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        if (frame.inputs) {
+          frame.inputs.forEach((v, i) => eng.setManualInput(i, v));
+        }
+        if (frame.analogInputs) {
+          eng.setSensorAnalogInputs(frame.analogInputs);
+        }
+        if (!eng.isRunning()) setSnapshot(eng.getSnapshot());
+      },
+      (connected, err) => {
+        setWsConnected(connected);
+        if (err) showToast(err);
+      }
+    );
+    if (ok) showToast(`Connected to ESP32 Wi-Fi (${url})`);
+  }, [showToast]);
+
+  const handleDiagnoseMissionFault = useCallback(
+    (guessId: FaultId) => {
+      audioRef.current?.playUiClick();
+      const target = telemetryRef.current.injectedMissionFault;
+      if (!target) return;
+      if (guessId === target) {
+        telemetryRef.current.diagnosedMissionFaultCorrectly = true;
+        engineRef.current?.clearFaults();
+        const snap = engineRef.current!.getSnapshot();
+        threeRef.current?.applySnapshot(snap);
+        setSnapshot(snap);
+        showToast('Correct diagnosis! Fault cleared.');
+      } else {
+        showToast(`Not ${guessId} — inspect Timing Scope & 3D behavior again!`);
+      }
+    },
+    [showToast]
+  );
 
   const handleResetAll = useCallback(() => {
     audioRef.current?.unlock();
@@ -641,6 +755,14 @@ export default function App() {
       telemetryRef.current = { ...INITIAL_TELEMETRY };
       missionPassedRef.current = false;
       scopeSamplesRef.current = [];
+      if (mission.id === 'mission-9') {
+        const pool: FaultId[] = ['I0_2_OPEN', 'I0_2_SHORT', 'I0_1_WELDED', 'Q0_2_JAM'];
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        telemetryRef.current.injectedMissionFault = pick;
+        engine.setActiveFaults([pick]);
+      } else {
+        engine.clearFaults();
+      }
       threeRef.current?.loadScene(mission.sceneId);
       setSnapshot(engine.getSnapshot());
     },
@@ -652,6 +774,18 @@ export default function App() {
     setMuted(next);
     audioRef.current?.setMuted(next);
   }, [muted]);
+
+  const handleToggleLocale = useCallback(() => {
+    setLocale((prev) => {
+      const next: Locale = prev === 'en' ? 'hi' : 'en';
+      try {
+        localStorage.setItem(LOCALE_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const finishTour = useCallback(() => {
     setTourStep(null);
@@ -703,6 +837,7 @@ export default function App() {
 
       <OnboardingTour
         step={tourStep}
+        t={t}
         onNext={() => {
           if (tourStep !== null && tourStep < 2) setTourStep(tourStep + 1);
           else finishTour();
@@ -730,7 +865,11 @@ export default function App() {
         activeFaultCount={snapshot.activeFaults.length}
         faultLabOpen={faultLabOpen}
         serialConnected={serialConnected}
+        wsConnected={wsConnected}
+        locale={locale}
+        t={t}
         onToggleRun={handleToggleRun}
+        onStepOnce={handleStepOnce}
         onResetAll={handleResetAll}
         onToggleMute={handleToggleMute}
         onToggleFaultLab={() => {
@@ -738,6 +877,8 @@ export default function App() {
           setFaultLabOpen((v) => !v);
         }}
         onToggleSerial={handleToggleSerial}
+        onToggleWs={handleToggleWs}
+        onToggleLocale={handleToggleLocale}
         onShareLink={handleShareLink}
         onOpenProjectDrawer={() => {
           audioRef.current?.playUiClick();
@@ -753,6 +894,7 @@ export default function App() {
       <FaultLabDrawer
         open={faultLabOpen}
         activeFaults={snapshot.activeFaults}
+        t={t}
         onToggleFault={handleToggleFault}
         onInjectMystery={handleInjectMysteryFault}
         onClearAll={handleClearFaults}
@@ -1045,6 +1187,8 @@ export default function App() {
               statusText={missionEval.statusText}
               passed={missionEval.passed}
               stars={missionEval.stars}
+              t={t}
+              onDiagnoseFault={handleDiagnoseMissionFault}
               onExitMission={() => {
                 setActiveMissionId(null);
               }}
@@ -1075,7 +1219,7 @@ export default function App() {
                 }`}
               >
                 <Layers className="h-3.5 w-3.5" />
-                <span>Ladder<span className="hidden sm:inline"> Editor</span></span>
+                <span>{t.ladderTabShort}<span className="hidden sm:inline"> Editor</span></span>
               </button>
               <button
                 type="button"
@@ -1091,9 +1235,7 @@ export default function App() {
                 }`}
               >
                 <Activity className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  <span className="hidden min-[380px]:inline">Timing </span>Scope
-                </span>
+                <span>{t.scopeTab}</span>
               </button>
               <button
                 type="button"
@@ -1109,9 +1251,7 @@ export default function App() {
                 }`}
               >
                 <Table2 className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  I/O Watch<span className="hidden sm:inline"> Table</span>
-                </span>
+                <span>{t.watchTabShort}</span>
               </button>
             </div>
 
@@ -1140,6 +1280,7 @@ export default function App() {
                   sceneId={sceneId}
                   canUndo={historyMeta.idx > 0}
                   canRedo={historyMeta.idx < historyMeta.len - 1}
+                  t={t}
                   onUndo={handleUndo}
                   onRedo={handleRedo}
                   onChangeRungs={(next) => commitRungsWithHistory(next, false)}
@@ -1189,6 +1330,7 @@ export default function App() {
         rungs={rungs}
         projectName={activeLabel}
         sceneId={sceneId}
+        t={t}
       />
     </div>
   );
