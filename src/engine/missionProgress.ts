@@ -1,5 +1,6 @@
 import type { PLCChallengeMission } from '../data/PLCProjects';
 import type { ConveyorSortStats, FactorySceneId } from '../three/FactoryScenes3D';
+import { msg, type Locale, type Msg } from '../i18n/translations';
 import { MISSION_RULES } from './missionRules';
 import type { FaultId, LadderRung, PLCSnapshot } from './PLCScanEngine';
 
@@ -16,9 +17,9 @@ export interface MissionTelemetry {
   /** Correct behaviour fully observed in this attempt. */
   done: boolean;
   /** Wrong behaviour that fails this attempt until a new one starts. */
-  fault: string;
+  fault: Msg | null;
   /** Feedback about the last mistake; does not block the attempt. */
-  note: string;
+  note: Msg | null;
   /** PLC time since the attempt started (ms). */
   clock: number;
   step: number;
@@ -76,8 +77,8 @@ export function createMissionTelemetry(missionId: string | null): MissionTelemet
   return {
     missionId,
     done: false,
-    fault: '',
-    note: '',
+    fault: null,
+    note: null,
     clock: 0,
     step: 0,
     since: 0,
@@ -175,22 +176,39 @@ function gradeStars(
   return Math.max(1, stars) as 1 | 2 | 3;
 }
 
+/**
+ * Claims the reward of a passed mission; true only once per pass. A late result of
+ * the previous mission must not use up (or receive) the reward of the open one.
+ */
+export function claimReward(tel: MissionTelemetry, missionId: string, stars: 1 | 2 | 3): boolean {
+  if (tel.missionId !== missionId || !tel.done || tel.awardedStars !== null) return false;
+  tel.awardedStars = stars;
+  return true;
+}
+
 /** Current result of a mission; a pass is graded from 1 to 3 stars. */
 export function evaluateMission(
   mission: PLCChallengeMission,
   snap: PLCSnapshot,
   tel: MissionTelemetry,
-  rungs: LadderRung[]
+  rungs: LadderRung[],
+  locale: Locale = 'en'
 ): MissionResult {
-  const statusText = MISSION_RULES[mission.id].status(tel, snap);
+  const statusText = MISSION_RULES[mission.id].status(tel, snap)[locale];
   if (tel.done) return { passed: true, stars: gradeStars(mission, tel, rungs), statusText };
   if (hasFakeSignals(tel, snap)) {
     return {
       passed: false,
       stars: 1,
-      statusText: 'Progress paused: set all Force modes to AUTO and clear Fault Lab faults.',
+      statusText: msg(
+        'Progress paused: set all Force modes to AUTO and clear Fault Lab faults.',
+        'प्रगति रुकी है: सभी Force मोड AUTO करें और फ़ॉल्ट लैब के फ़ॉल्ट हटाएँ।'
+      )[locale],
     };
   }
-  if (tel.fault) return { passed: false, stars: 1, statusText: `${tel.fault} Fix it and press RUN again.` };
+  if (tel.fault) {
+    const retry = msg('Fix it and press RUN again.', 'इसे ठीक करें और फिर RUN दबाएँ।');
+    return { passed: false, stars: 1, statusText: `${tel.fault[locale]} ${retry[locale]}` };
+  }
   return { passed: false, stars: 1, statusText };
 }

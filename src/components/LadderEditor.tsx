@@ -111,6 +111,8 @@ export const NativeModalDialog: React.FC<{
     if (!dialog) return;
 
     const handleClose = () => {
+      // 'close' arrives late; ignore it if the dialog was reopened meanwhile
+      if (dialog.open) return;
       dialog.returnValue = '';
       onClose();
     };
@@ -120,6 +122,7 @@ export const NativeModalDialog: React.FC<{
     if (!('closedBy' in HTMLDialogElement.prototype)) {
       let pressedOutside = false;
       const isOutside = (e: PointerEvent) => {
+        if (e.target !== dialog) return false;
         const r = dialog.getBoundingClientRect();
         return (
           e.clientX < r.left ||
@@ -566,6 +569,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
       <button
         key={el.id}
         type="button"
+        data-node={el.id}
         onClick={() => {
           onPlayClick();
           setEditTarget({ kind: 'element', rungId, element: el });
@@ -888,6 +892,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
       <button
         key={out.id}
         type="button"
+        data-node={out.id}
         onClick={() => {
           onPlayClick();
           setEditTarget({ kind: 'output', rungId, output: out });
@@ -980,6 +985,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
 
           <button
             type="button"
+            data-tour="add-rung"
             onClick={handleAddRung}
             className="hmi-bezel-btn flex h-8 items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25"
           >
@@ -1437,6 +1443,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
                                 <button
                                   key={item.address}
                                   type="button"
+                                  data-tag={item.address}
                                   onClick={() =>
                                     handleUpdateElement(editTarget.rungId, {
                                       ...editTarget.element,
@@ -1978,6 +1985,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
                                 <button
                                   key={item.address}
                                   type="button"
+                                  data-coil-tag={item.address}
                                   onClick={() =>
                                     handleUpdateOutput(editTarget.rungId, {
                                       ...editTarget.output,
@@ -2026,6 +2034,7 @@ export const LadderEditor: React.FC<LadderEditorProps> = ({
             <div className="safe-area-bottom flex shrink-0 justify-end border-t border-slate-800 px-4 py-2.5">
               <button
                 type="button"
+                data-tour="close-inspector"
                 onClick={() => setEditTarget(null)}
                 className="touch-target rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-500"
               >

@@ -3,6 +3,39 @@ import { PLCScanEngine, type LadderRung } from '../engine/PLCScanEngine';
 import { buildCrossReference, detectCoilConflicts } from '../engine/ladderDiagnostics';
 
 describe('PLCScanEngine', () => {
+  it('reads a tap that is shorter than one scan exactly once', () => {
+    const engine = new PLCScanEngine([
+      {
+        id: 'r1',
+        inputChain: [{ kind: 'element', id: 'e1', type: 'NO', tag: 'I0.0' }],
+        outputs: [{ id: 'o1', type: 'OTE', target: 'Q0.0' }],
+      },
+    ]);
+    const tap = () => {
+      engine.setManualInput(0, true);
+      engine.setManualInput(0, false);
+    };
+    engine.setRunning(true);
+    tap();
+    expect(engine.step(25).outputs[0]).toBe(true);
+    expect(engine.step(25).outputs[0]).toBe(false);
+
+    // A normal press ends with its release, not one scan later
+    engine.setManualInput(0, true);
+    expect(engine.step(25).outputs[0]).toBe(true);
+    expect(engine.step(25).outputs[0]).toBe(true);
+    engine.setManualInput(0, false);
+    expect(engine.step(25).outputs[0]).toBe(false);
+
+    // Nothing stays pressed when the PLC stops before reading the tap
+    tap();
+    engine.setRunning(false);
+    expect(engine.getSnapshot().manualInputs[0]).toBe(false);
+    tap();
+    engine.setRunning(true);
+    expect(engine.step(25).outputs[0]).toBe(false);
+  });
+
   it('executes a classic Start/Stop seal-in latch', () => {
     const rungs: LadderRung[] = [
       {

@@ -280,6 +280,9 @@ export class PLCScanEngine {
   private running = false;
   private sensorInputs: boolean[] = Array(8).fill(false);
   private manualInputs: boolean[] = Array(8).fill(false);
+  /** Presses that no scan has read yet, and releases waiting for that scan. */
+  private unreadPress: boolean[] = Array(8).fill(false);
+  private pendingRelease: boolean[] = Array(8).fill(false);
   private forceModes: ForceMode[] = Array(8).fill('AUTO');
   private inputs: boolean[] = Array(8).fill(false);
   private outputs: boolean[] = Array(8).fill(false);
@@ -323,6 +326,7 @@ export class PLCScanEngine {
       this.lastTickPerf = performance.now();
     }
     this.running = run;
+    this.finishPresses();
     if (!run) {
       // Safe stop: de-energize physical outputs and clear live power flow
       this.outputs.fill(false);
@@ -370,9 +374,24 @@ export class PLCScanEngine {
 
   public setManualInput(index: number, state: boolean): void {
     if (index >= 0 && index < 8) {
+      if (!state && this.running && this.unreadPress[index]) {
+        this.pendingRelease[index] = true; // a tap shorter than one scan still counts
+        return;
+      }
+      this.unreadPress[index] = state && (this.unreadPress[index] || !this.manualInputs[index]);
+      this.pendingRelease[index] = false;
       this.manualInputs[index] = state;
       this.refreshInputImage();
     }
+  }
+
+  /** Every press has been read by now: let go of the buttons released meanwhile. */
+  private finishPresses(): void {
+    for (let i = 0; i < 8; i++) {
+      if (this.pendingRelease[i]) this.manualInputs[i] = false;
+    }
+    this.unreadPress.fill(false);
+    this.pendingRelease.fill(false);
   }
 
   public setForceMode(index: number, mode: ForceMode): void {
@@ -407,6 +426,7 @@ export class PLCScanEngine {
 
   public resetMemory(): void {
     this.clearProgramState();
+    this.finishPresses();
     this.manualInputs.fill(false);
     this.forceModes.fill('AUTO');
     this.scanCount = 0;
@@ -933,7 +953,9 @@ export class PLCScanEngine {
           : this.configuredScanRateMs;
     this.lastTickPerf = startPerf;
 
-    return this.executeScanBody(deltaMs, startPerf);
+    const snapshot = this.executeScanBody(deltaMs, startPerf);
+    this.finishPresses();
+    return snapshot;
   }
 
   /**

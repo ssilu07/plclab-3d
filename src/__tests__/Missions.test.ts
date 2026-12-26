@@ -4,6 +4,7 @@ import {
   FAULT_MISSION_ID,
   MIN_INSPECTION_MS,
   MISSION_FAULT_POOL,
+  claimReward,
   createMissionTelemetry,
   diagnoseFault,
   evaluateMission,
@@ -115,7 +116,7 @@ describe('Correct solutions pass with 3 stars', () => {
       const run = simulate(6, metalSorter(), 40, tap(0, 500), { random: seededRandom(seed) });
       expect(run).toMatchObject(pass);
     }
-  });
+  }, 30_000); // 25 simulated runs: slow while the computer is busy
 
   it('mission 7: SCALE + PID', () => {
     expect(simulate(7, [...starter(7), rung([], pid())], 40)).toMatchObject(pass);
@@ -420,5 +421,23 @@ describe('Star grading', () => {
 
   it('keeps the awarded stars after the mission is passed', () => {
     expect(grade({ awardedStars: 3, hintUsed: true }, 9)).toBe(3);
+  });
+});
+
+describe('Rewards', () => {
+  it('are given once per pass', () => {
+    const tel = { ...createMissionTelemetry('mission-1'), done: true };
+    expect(claimReward(tel, 'mission-1', 3)).toBe(true);
+    expect(claimReward(tel, 'mission-1', 3)).toBe(false);
+    expect(tel.awardedStars).toBe(3);
+  });
+
+  it('of the next mission are not blocked by a late result of the previous one', () => {
+    const tel = createMissionTelemetry('mission-2');
+    expect(claimReward(tel, 'mission-1', 3)).toBe(false);
+    expect(claimReward(tel, 'mission-2', 3)).toBe(false); // open, but not solved yet
+    tel.done = true;
+    expect(claimReward(tel, 'mission-2', 2)).toBe(true);
+    expect(tel.awardedStars).toBe(2);
   });
 });

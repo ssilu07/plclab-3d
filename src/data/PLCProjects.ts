@@ -8,6 +8,7 @@ export interface PLCProjectPreset {
   sceneId: FactorySceneId;
   rungs: LadderRung[];
   hint?: string;
+  hi: { title: string; subtitle: string; hint: string };
 }
 
 export interface PLCChallengeMission {
@@ -20,6 +21,7 @@ export interface PLCChallengeMission {
   starterRungs: LadderRung[];
   /** Enabled rungs allowed before a star is lost (reference solution + 1). */
   maxRungs?: number;
+  hi: { title: string; goal: string; hint: string };
 }
 
 export const DEMO_PROJECTS: PLCProjectPreset[] = [
@@ -29,6 +31,11 @@ export const DEMO_PROJECTS: PLCProjectPreset[] = [
     subtitle: 'Classic industrial Start (I0.0) / Stop (I0.1) self-holding circuit',
     sceneId: 'conveyor',
     hint: 'Switch PLC to RUN, then tap I0.0 (Start) on the 3D pedestal or I/O strip. Notice Q0.0 stays latched via the parallel branch!',
+    hi: {
+      title: 'डेमो 1: मोटर लैचिंग (सील-इन)',
+      subtitle: 'Start (I0.0) / Stop (I0.1) वाला खुद को चालू रखने वाला सर्किट',
+      hint: 'RUN दबाएँ, फिर 3D पैनल या I/O पट्टी पर I0.0 (Start) दबाएँ। देखें कि पैरेलल ब्रांच की वजह से Q0.0 चालू रहता है!',
+    },
     rungs: [
       {
         id: 'r1',
@@ -57,6 +64,11 @@ export const DEMO_PROJECTS: PLCProjectPreset[] = [
     subtitle: 'Count 3 boxes with CTU on IR Sensor (I0.2), then fire Pusher (Q0.2)',
     sceneId: 'conveyor',
     hint: 'Press RUN and tap I0.0 to start the belt. Watch C0 count up to 3 as boxes cross the red laser, firing the pneumatic diverter!',
+    hi: {
+      title: 'डेमो 2: बॉक्स गिनने वाला काउंटर और पुशर',
+      subtitle: 'IR सेंसर (I0.2) पर CTU से 3 बॉक्स गिनें, फिर पुशर (Q0.2) चलाएँ',
+      hint: 'RUN दबाएँ और I0.0 से बेल्ट चलाएँ। लाल लेज़र पार करते बॉक्स के साथ C0 को 3 तक गिनते और पुशर को चलते देखें!',
+    },
     rungs: [
       {
         id: 'r1',
@@ -103,6 +115,11 @@ export const DEMO_PROJECTS: PLCProjectPreset[] = [
     subtitle: 'Cascading TON timers driving NS & EW Red/Yellow/Green phases',
     sceneId: 'traffic',
     hint: 'Press RUN and watch the 4 cascading TON timers cycle N/S and E/W lights while 3D vehicles obey the signals. Toggle I0.1 for All-Red Emergency.',
+    hi: {
+      title: 'डेमो 3: ट्रैफ़िक लाइट सीक्वेंसर',
+      subtitle: 'एक के बाद एक चलने वाले TON टाइमर से N/S और E/W की लाल/पीली/हरी बत्तियाँ',
+      hint: 'RUN दबाएँ और देखें कि 4 TON टाइमर बत्तियाँ कैसे बदलते हैं और गाड़ियाँ सिग्नल मानती हैं। इमरजेंसी ऑल-रेड के लिए I0.1 दबाएँ।',
+    },
     rungs: [
       {
         id: 'r1',
@@ -217,6 +234,11 @@ export const DEMO_PROJECTS: PLCProjectPreset[] = [
     subtitle: 'Maintain level automatically between Low (I0.2) & High (I0.3) floats',
     sceneId: 'tank',
     hint: 'Press RUN and enable Auto Mode (I0.0). Hold I0.1 to drain water below the Low Float (22%) and watch the pump kick in up to 82%!',
+    hi: {
+      title: 'डेमो 4: ऑटोमैटिक पानी की टंकी',
+      subtitle: 'निचले (I0.2) और ऊपरी (I0.3) फ़्लोट के बीच लेवल अपने आप बनाए रखें',
+      hint: 'RUN दबाएँ और ऑटो मोड (I0.0) चालू करें। I0.1 दबाए रखकर पानी निचले फ़्लोट (22%) से नीचे लाएँ और पंप को 82% तक भरते देखें!',
+    },
     rungs: [
       {
         id: 'r1',
@@ -265,6 +287,11 @@ export const DEMO_PROJECTS: PLCProjectPreset[] = [
     subtitle: 'Open/Close interlocking with Limit Switches & Photo-Eye safety',
     sceneId: 'gate',
     hint: 'Press RUN, tap I0.0 to Open or I0.1 to Close. Click the orange crate in 3D to block the Photo-Eye (I0.4) and watch closing halt!',
+    hi: {
+      title: 'डेमो 5: सुरक्षित मोटर वाला गेट',
+      subtitle: 'लिमिट स्विच और फ़ोटो-आई सुरक्षा के साथ खोलने/बंद करने का इंटरलॉक',
+      hint: 'RUN दबाएँ, खोलने के लिए I0.0 और बंद करने के लिए I0.1 दबाएँ। 3D में नारंगी क्रेट पर क्लिक करके फ़ोटो-आई (I0.4) रोकें और गेट को रुकते देखें!',
+    },
     rungs: [
       {
         id: 'r1',
@@ -324,6 +351,11 @@ export const DEMO_PROJECTS: PLCProjectPreset[] = [
     subtitle: 'Dual-sensor sorting using IR Optical (I0.2) + Inductive Metal Coil (I0.4)',
     sceneId: 'conveyor',
     hint: 'Press RUN and tap I0.0! Metal crates trigger I0.4 (cyan coil) and get pushed down the chute by Q0.2, while cardboard passes straight through.',
+    hi: {
+      title: 'डेमो 6: धातु और गत्ता सॉर्टर',
+      subtitle: 'IR सेंसर (I0.2) और धातु सेंसर (I0.4) से छँटाई',
+      hint: 'RUN दबाएँ और I0.0 दबाएँ! धातु के क्रेट I0.4 को चालू करते हैं और Q0.2 उन्हें ढलान पर धकेलता है, गत्ते के बॉक्स सीधे निकल जाते हैं।',
+    },
     rungs: [
       {
         id: 'r1',
@@ -373,6 +405,11 @@ export const DEMO_PROJECTS: PLCProjectPreset[] = [
     subtitle: 'SCALE IW0 (0-1000) -> D0 (0-100%) + PID Setpoint 65% -> QW0 VFD Pump',
     sceneId: 'tank',
     hint: 'Press RUN! Watch SCALE convert IW0 to % in D0, and PID smoothly modulate QW0 pump speed to hold 65.0%. Hold I0.1 to disturb & watch PID recover!',
+    hi: {
+      title: 'डेमो 7: PID से टैंक लेवल 65% पर रखना',
+      subtitle: 'SCALE IW0 (0-1000) → D0 (0-100%) + PID सेटपॉइंट 65% → QW0 VFD पंप',
+      hint: 'RUN दबाएँ! SCALE IW0 को D0 में % बनाता है और PID लेवल 65.0% रखने के लिए QW0 की स्पीड बदलता है। I0.1 दबाकर लेवल गिराएँ और PID को सँभलते देखें!',
+    },
     rungs: [
       {
         id: 'r1',
@@ -429,6 +466,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'conveyor',
     goal: 'Wire a self-holding latch so tapping Start (I0.0) keeps Conveyor Forward (Q0.0) running after release, and tapping Stop (I0.1) turns it OFF.',
     hint: 'Add a Branch OR with NO(I0.0) and NO(Q0.0), followed in series by NC(I0.1), driving OTE(Q0.0).',
+    hi: {
+      title: 'सील-इन मोटर स्टार्टर',
+      goal: 'ऐसा लैच बनाएँ कि Start (I0.0) दबाकर छोड़ने पर भी कन्वेयर (Q0.0) चलता रहे, और Stop (I0.1) दबाने पर बंद हो जाए।',
+      hint: 'NO(I0.0) और NO(Q0.0) की OR ब्रांच लगाएँ, उसके बाद सीरीज़ में NC(I0.1), और आउटपुट OTE(Q0.0)।',
+    },
     starterRungs: [
       {
         id: 'm1-r1',
@@ -446,6 +488,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'conveyor',
     goal: 'Run the conveyor (Q0.0) with I0.0, and automatically stop it 3.0 seconds (TON 3000ms) after a box hits IR Sensor (I0.2)!',
     hint: 'Latch M0.0 when I0.2 trips, feed M0.0 into TON T0 (PT=3000ms), and use NC(T0.DN) in series with the Q0.0 motor rung.',
+    hi: {
+      title: 'सेंसर के 3 सेकंड बाद रुकना',
+      goal: 'कन्वेयर (Q0.0) को I0.0 से चलाएँ, और बॉक्स के IR सेंसर (I0.2) पर आने के ठीक 3.0 सेकंड बाद (TON 3000ms) अपने आप रोकें!',
+      hint: 'I0.2 चालू होने पर M0.0 लैच करें, M0.0 से TON T0 (PT=3000ms) चलाएँ, और मोटर Q0.0 वाली Rung में सीरीज़ में NC(T0.DN) लगाएँ।',
+    },
     starterRungs: [
       {
         id: 'm2-r1',
@@ -479,6 +526,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'conveyor',
     goal: 'Count 3 boxes passing IR Sensor (I0.2) using CTU (PV=3), then extend the Pneumatic Pusher (Q0.2)!',
     hint: 'Use NO(I0.2) -> CTU C0 (PV=3), and NO(C0.DN) -> OTE(Q0.2).',
+    hi: {
+      title: 'हर 3 बॉक्स पर पुशर',
+      goal: 'IR सेंसर (I0.2) से गुज़रते 3 बॉक्स CTU (PV=3) से गिनें, फिर न्यूमेटिक पुशर (Q0.2) चलाएँ!',
+      hint: 'NO(I0.2) → CTU C0 (PV=3), और NO(C0.DN) → OTE(Q0.2) लगाएँ।',
+    },
     starterRungs: [
       {
         id: 'm3-r1',
@@ -512,6 +564,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'tank',
     goal: 'Automatically turn Inlet Pump (Q0.0) ON when level drops below Low Float (I0.2=false) and stop it at High Float (I0.3=true).',
     hint: 'Use NC(I0.2) -> SET(Q0.0), and NO(I0.3) -> RESET(Q0.0). Hold I0.1 briefly to drain below 22% to test!',
+    hi: {
+      title: 'टैंक लेवल का हिस्टेरेसिस कंट्रोल',
+      goal: 'लेवल निचले फ़्लोट से नीचे जाए (I0.2=false) तो पंप (Q0.0) अपने आप चले, और ऊपरी फ़्लोट (I0.3=true) पर रुक जाए।',
+      hint: 'NC(I0.2) → SET(Q0.0) और NO(I0.3) → RESET(Q0.0) लगाएँ। जाँचने के लिए I0.1 दबाकर लेवल 22% से नीचे लाएँ!',
+    },
     starterRungs: [
       {
         id: 'm4-r1',
@@ -535,6 +592,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'gate',
     goal: 'Open gate (Q0.0) to Opened Limit (I0.2), and close gate (Q0.1) while blocking Q0.1 if Safety Photo-Eye (I0.4) detects an obstacle.',
     hint: 'Latch the Close Motor (Q0.1) from I0.1 with NC(I0.3) and NC(I0.4) in series, then click the orange 3D crate while closing!',
+    hi: {
+      title: 'सुरक्षित इंटरलॉक वाला गेट',
+      goal: 'गेट को पूरा खुलने की लिमिट (I0.2) तक खोलें (Q0.0), और बंद करते समय (Q0.1) फ़ोटो-आई (I0.4) को रुकावट दिखे तो Q0.1 रोक दें।',
+      hint: 'I0.1 से Close मोटर (Q0.1) लैच करें और सीरीज़ में NC(I0.3) और NC(I0.4) लगाएँ, फिर गेट बंद होते समय नारंगी 3D क्रेट पर क्लिक करें!',
+    },
     starterRungs: [
       {
         id: 'm5-r1',
@@ -562,6 +624,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'conveyor',
     goal: 'Use Inductive Metal Sensor (I0.4) and IR Sensor (I0.2) so Pusher (Q0.2) diverts ONLY metallic crates (>=2) while cardboard boxes pass straight through (>=2)!',
     hint: 'Latch M0.0 on P_TRIG(I0.4), then when M0.0 && I0.2 are true, trigger TP T0 (650ms) -> Q0.2 and RESET M0.0.',
+    hi: {
+      title: 'सिर्फ़ धातु के क्रेट छाँटें',
+      goal: 'धातु सेंसर (I0.4) और IR सेंसर (I0.2) से पुशर (Q0.2) सिर्फ़ धातु के क्रेट (>=2) हटाए, और गत्ते के बॉक्स (>=2) सीधे निकल जाएँ!',
+      hint: 'P_TRIG(I0.4) पर M0.0 लैच करें, फिर M0.0 && I0.2 दोनों चालू हों तो TP T0 (650ms) → Q0.2 चलाएँ और M0.0 को RESET करें।',
+    },
     starterRungs: [
       {
         id: 'm6-r1',
@@ -595,6 +662,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'tank',
     goal: 'Use SCALE (IW0 → D0) and PID (SP=65, PV=D0 → QW0) to hold the Tank Level stably at 65% ± 4% for 6 seconds.',
     hint: 'SCALE already maps IW0 [0..1000] to D0 [0..100]. Add an unconditional PID rung with SP=65, PV=D0, Kp=3.6, Ki=0.55, Kd=0.3 targeting QW0.',
+    hi: {
+      title: 'PID से टैंक लेवल (65%)',
+      goal: 'SCALE (IW0 → D0) और PID (SP=65, PV=D0 → QW0) से टैंक का लेवल 6 सेकंड तक 65% ± 4% पर बनाए रखें।',
+      hint: 'SCALE पहले से IW0 [0..1000] को D0 [0..100] में बदलता है। अब बिना शर्त वाली PID Rung जोड़ें: SP=65, PV=D0, Kp=3.6, Ki=0.55, Kd=0.3, आउटपुट QW0।',
+    },
     starterRungs: [
       {
         id: 'm7-r1',
@@ -623,6 +695,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'traffic',
     goal: 'Run a full safe cycle with cascading TON timers: N/S green → N/S yellow → E/W green → E/W yellow → repeat, with the other road always red.',
     hint: 'The N/S half is done. Add T1.DN → TON T2 (4000ms), T2.DN → TON T3 (1500ms), then Q0.5 (E/W Green) = T1.DN AND NOT T2.DN, and Q0.4 (E/W Yellow) = T2.DN AND NOT T3.DN.',
+    hi: {
+      title: 'स्मार्ट ट्रैफ़िक लाइट सीक्वेंसर',
+      goal: 'एक के बाद एक TON टाइमर से पूरा सुरक्षित चक्र चलाएँ: N/S हरी → N/S पीली → E/W हरी → E/W पीली → फिर से, और दूसरी सड़क हमेशा लाल रहे।',
+      hint: 'N/S वाला हिस्सा बना हुआ है। T1.DN → TON T2 (4000ms) और T2.DN → TON T3 (1500ms) जोड़ें, फिर Q0.5 (E/W हरी) = T1.DN AND NOT T2.DN, और Q0.4 (E/W पीली) = T2.DN AND NOT T3.DN।',
+    },
     starterRungs: [
       {
         id: 'm8-r1',
@@ -672,6 +749,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
     sceneId: 'conveyor',
     goal: 'A hidden field fault has been injected! Use the Timing Scope, Force Debug, and live 3D inspection to identify the faulty device and select it below.',
     hint: 'Compare PLC coils (green) vs 3D behavior, and watch I0.1, I0.2, I0.4 traces in the Timing Scope while running the conveyor.',
+    hi: {
+      title: 'फ़ॉल्ट पहचान लैब',
+      goal: 'मशीन में एक छिपा हुआ फ़ॉल्ट डाला गया है! टाइमिंग स्कोप, Force Debug और 3D व्यू से खराब डिवाइस पहचानें और नीचे चुनें।',
+      hint: 'PLC कॉइल (हरी) की तुलना 3D मशीन से करें, और कन्वेयर चलाते हुए टाइमिंग स्कोप में I0.1, I0.2, I0.4 देखें।',
+    },
     starterRungs: [
       {
         id: 'm9-r1',

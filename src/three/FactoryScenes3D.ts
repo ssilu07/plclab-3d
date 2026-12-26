@@ -23,6 +23,7 @@ export interface FactorySceneDescriptor {
   inputs: SceneIOInfo[];
   outputs: SceneIOInfo[];
   analogSummary?: string;
+  hi: { name: string; shortName: string; description: string };
 }
 
 export interface ProjectedTag {
@@ -75,6 +76,12 @@ export const FACTORY_SCENE_DESCRIPTORS: Record<FactorySceneId, FactorySceneDescr
       { address: 'Q0.3', label: 'Run Beacon Lamp', kind: 'actuator' },
     ],
     analogSummary: 'IW0: Line Load • QW0: VFD Motor Speed %',
+    hi: {
+      name: '3D कन्वेयर और दो-सेंसर सॉर्टर',
+      shortName: 'कन्वेयर सॉर्टर',
+      description:
+        'मोटर वाला कन्वेयर: IR सेंसर (I0.2), धातु पहचानने वाला सेंसर (I0.4), VFD स्पीड (QW0) और न्यूमेटिक पुशर।',
+    },
   },
   tank: {
     id: 'tank',
@@ -94,6 +101,12 @@ export const FACTORY_SCENE_DESCRIPTORS: Record<FactorySceneId, FactorySceneDescr
       { address: 'Q0.2', label: 'Overflow Alarm Strobe', kind: 'actuator' },
     ],
     analogSummary: 'IW0: Tank Level (0-1000) • QW0: Pump Flow %',
+    hi: {
+      name: '3D ऑटोमैटिक टैंक और PID पंप',
+      shortName: 'टैंक और पंप',
+      description:
+        'काँच का टैंक: ऊपर और नीचे के फ़्लोट स्विच, VFD पंप (QW0) और लेवल ट्रांसमीटर (IW0)।',
+    },
   },
   gate: {
     id: 'gate',
@@ -114,6 +127,12 @@ export const FACTORY_SCENE_DESCRIPTORS: Record<FactorySceneId, FactorySceneDescr
       { address: 'Q0.2', label: 'Gate Warning Beacon', kind: 'actuator' },
     ],
     analogSummary: 'IW1: Gate Position (0-1000)',
+    hi: {
+      name: '3D फ़ैक्टरी का मोटर वाला गेट',
+      shortName: 'मोटर वाला गेट',
+      description:
+        'स्लाइडिंग गेट: खुले/बंद की लिमिट स्विच, सुरक्षा फ़ोटो-आई (I0.4) और पोज़िशन ट्रांसमीटर (IW1)।',
+    },
   },
   traffic: {
     id: 'traffic',
@@ -133,6 +152,11 @@ export const FACTORY_SCENE_DESCRIPTORS: Record<FactorySceneId, FactorySceneDescr
       { address: 'Q0.4', label: 'E/W Yellow Light', kind: 'actuator' },
       { address: 'Q0.5', label: 'E/W Green Light', kind: 'actuator' },
     ],
+    hi: {
+      name: '3D स्मार्ट ट्रैफ़िक चौराहा',
+      shortName: 'ट्रैफ़िक कंट्रोल',
+      description: 'दो सड़कों का चौराहा: 3D सिग्नल, चलती गाड़ियाँ और इमरजेंसी ऑल-रेड।',
+    },
   },
   cabinet: {
     id: 'cabinet',
@@ -156,6 +180,12 @@ export const FACTORY_SCENE_DESCRIPTORS: Record<FactorySceneId, FactorySceneDescr
       { address: 'Q0.4', label: 'Industrial Buzzer', kind: 'actuator' },
     ],
     analogSummary: 'IW1: 3D Rotary Potentiometer (0-100%)',
+    hi: {
+      name: '3D कंट्रोल कैबिनेट सैंडबॉक्स',
+      shortName: 'कंट्रोल कैबिनेट',
+      description:
+        'PLC पैनल: 4 बटन, 2 टॉगल, घूमने वाला पोटेंशियोमीटर (IW1), 4 लैंप, बज़र और डिस्प्ले।',
+    },
   },
 };
 
@@ -360,6 +390,8 @@ export class FactoryScenes3D {
   };
   private handleContextRestoredBound = (): void => {
     this.contextLost = false;
+    // The reflection map only lived on the GPU, so it has to be rendered again
+    this.buildEnvironment();
     this.handleResize();
     this.onContextLostChange?.(false);
   };
@@ -423,6 +455,8 @@ export class FactoryScenes3D {
   private gateObstacleMesh: THREE.Group | null = null;
   private gateObstacleBlocking = false;
   private gateWheels: THREE.Mesh[] = [];
+  /** Kept between visits: the shadow pass holds on to it and would upload it again. */
+  private gateStripeTex: THREE.CanvasTexture | null = null;
 
   // Scene 4: Traffic state
   private trafficLenses: {
@@ -504,15 +538,7 @@ export class FactoryScenes3D {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestoredBound);
     container.appendChild(this.renderer.domElement);
 
-    // Studio PBR IBL Environment via PMREMGenerator + RoomEnvironment
-    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    pmremGenerator.compileEquirectangularShader();
-    const roomEnv = new RoomEnvironment();
-    this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
-    this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.55;
-    roomEnv.dispose();
-    pmremGenerator.dispose();
+    this.buildEnvironment();
 
     this.brushedMetalTex = createBrushedMetalTexture();
     this.glowSpriteTex = createGlowSpriteTexture();
@@ -580,6 +606,18 @@ export class FactoryScenes3D {
 
     this.loadScene('conveyor');
     this.animate();
+  }
+
+  /** Studio PBR IBL environment via PMREMGenerator + RoomEnvironment. */
+  private buildEnvironment(): void {
+    this.envRenderTarget?.dispose();
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.55;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
   }
 
   private setupLighting(): void {
@@ -782,14 +820,27 @@ export class FactoryScenes3D {
       }
     };
 
+    // The system took the touch away (call, app switch): let go, but never toggle
+    const onPointerCancel = () => {
+      if (this.activePressControl) {
+        this.activePressControl.mesh.position.y = this.activePressControl.baseY;
+        this.onManualInput(this.activePressControl.inputIndex, false);
+      }
+      this.activePressControl = null;
+      this.activePotControl = null;
+      this.controls.enabled = true;
+    };
+
     dom.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
 
     (dom as unknown as { _cleanupPointers?: () => void })._cleanupPointers = () => {
       dom.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
     };
   }
 
@@ -902,12 +953,6 @@ export class FactoryScenes3D {
   }
 
   public resetSimulationState(): void {
-    this.tankLevel = 0.25;
-    this.gatePosition = 0;
-    this.gateObstacleBlocking = false;
-    this.pusherExt = 0;
-    this.toggleStates = {};
-    this.resetSortStats();
     this.loadScene(this.activeSceneId);
   }
 
@@ -997,8 +1042,14 @@ export class FactoryScenes3D {
     });
   }
 
+  /** Builds a scene with its machine in the starting position. */
   public loadScene(id: FactorySceneId): void {
     this.activeSceneId = id;
+    this.tankLevel = 0.25;
+    this.gatePosition = 0;
+    this.gateObstacleBlocking = false;
+    this.pusherExt = 0;
+    this.boxSpawnTimer = 0;
     this.userOrbited = false;
     this.clearSceneGroup();
     this.interactiveControls = [];
@@ -2042,7 +2093,7 @@ export class FactoryScenes3D {
     this.sceneGroup.add(track);
 
     this.gateLeafGroup = new THREE.Group();
-    const stripeTex = createHazardStripeTexture();
+    const stripeTex = (this.gateStripeTex ??= createHazardStripeTexture());
     stripeTex.repeat.set(4, 0.35);
     const part = (w: number, h: number, x: number, y: number, mat: THREE.Material, d = 0.1) => {
       const m = new THREE.Mesh(bevelBox(w, h, d), mat);
@@ -2802,6 +2853,7 @@ export class FactoryScenes3D {
     this.envRenderTarget?.dispose();
     for (const stage of Object.values(this.stages)) this.disposeTree(stage, true);
     Object.values(this.textures).forEach((t: THREE.Texture) => t.dispose());
+    this.gateStripeTex?.dispose();
     this.brushedMetalTex?.dispose();
     this.glowSpriteTex?.dispose();
     this.controls.dispose();

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Award,
   Check,
+  ChevronDown,
   Code2,
   Copy,
   Download,
@@ -51,7 +52,7 @@ import { exportProjectJsonFile, parseProjectJsonText, type SharedProjectPayload 
 import { HapticsBridge } from '../engine/HapticsBridge';
 import { NativeModalDialog } from './LadderEditor';
 import { DiagramPrintView } from './DiagramPrintView';
-import { TRANSLATIONS, type Locale, type Translations } from '../i18n/translations';
+import { TRANSLATIONS, localized, type Locale, type Translations } from '../i18n/translations';
 
 export const ConfettiOverlay: React.FC<{ active: boolean; onDone: () => void }> = ({
   active,
@@ -200,8 +201,8 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
             <span className="hidden rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[9px] font-bold text-sky-300 sm:inline">
               PRO
             </span>
-            <span className="hidden rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 md:inline">
-              {FACTORY_SCENE_DESCRIPTORS[sceneId].shortName}
+            <span className="hidden whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 xl:inline">
+              {localized(FACTORY_SCENE_DESCRIPTORS[sceneId], locale).shortName}
             </span>
           </div>
           <button
@@ -231,7 +232,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
           </span>
           <span className="text-slate-600">|</span>
           <span className="text-slate-300">{scanRateMs}ms</span>
-          <span className="hidden text-slate-500 xl:inline">({scanTimeMs.toFixed(1)}ms)</span>
+          <span className="hidden text-slate-500 2xl:inline">({scanTimeMs.toFixed(1)}ms)</span>
         </div>
 
         {/* RUN / STOP Toggle */}
@@ -305,8 +306,8 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
           </span>
         </button>
 
-        {/* Desktop Inline Tool Strip (lg+) */}
-        <div className="hidden items-center gap-1.5 lg:flex">
+        {/* Desktop Inline Tool Strip (xl+) */}
+        <div className="hidden items-center gap-1.5 xl:flex">
           <button
             type="button"
             onClick={onToggleFaultLab}
@@ -341,7 +342,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
               }`}
             >
               <Wifi className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">{t.wifiBridge}</span>
+              <span className="hidden 2xl:inline">{t.wifiBridge}</span>
             </button>
           )}
 
@@ -364,7 +365,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
             }`}
           >
             <Usb className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">
+            <span className="hidden 2xl:inline">
               {serialConnected ? 'USB Sync' : serialSupported ? 'Connect USB' : 'USB N/A'}
             </span>
           </button>
@@ -392,7 +393,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
           <button
             type="button"
             aria-label="Reset PLC and 3D scene"
-            title="Reset PLC & 3D Scene"
+            title={t.resetAll}
             onClick={onResetAll}
             className="hmi-bezel-btn flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 hover:text-white"
           >
@@ -415,7 +416,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
           <button
             type="button"
             aria-label="Show guided tour"
-            title="Interactive 3-Step Quickstart Tour"
+            title={t.quickTour}
             onClick={onStartTour}
             className="hmi-bezel-btn flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-400 hover:text-white"
           >
@@ -423,8 +424,8 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
           </button>
         </div>
 
-        {/* Mobile / Tablet Compact Tools Menu Popover Trigger (< lg) */}
-        <div className="relative flex items-center lg:hidden">
+        {/* Mobile / Tablet Compact Tools Menu Popover Trigger (< xl) */}
+        <div className="relative flex items-center xl:hidden">
           <button
             type="button"
             popoverTarget={toolsPopoverId}
@@ -467,7 +468,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
               >
                 <span className="flex items-center gap-2 text-amber-200">
                   <AlertTriangle className="h-4 w-4 text-amber-400" />
-                  Fault Lab
+                  {t.faultLab}
                 </span>
                 {activeFaultCount > 0 && (
                   <span className="rounded bg-rose-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
@@ -485,7 +486,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
                 className="touch-target flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-sky-200 hover:bg-slate-800"
               >
                 <Code2 className="h-4 w-4 text-sky-400" />
-                Export Code (.ino / .st)
+                {t.exportCode} (.ino / .st)
               </button>
 
               <button
@@ -497,7 +498,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
                 className="touch-target flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-200 hover:bg-slate-800"
               >
                 <RotateCcw className="h-4 w-4 text-slate-400" />
-                Reset PLC & 3D Scene
+                {t.resetAll}
               </button>
 
               <button
@@ -509,7 +510,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
                 className="touch-target flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-200 hover:bg-slate-800"
               >
                 <Share2 className="h-4 w-4 text-slate-400" />
-                Copy Shareable URL
+                {t.copyLink}
               </button>
 
               <button
@@ -523,12 +524,12 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
                 {muted ? (
                   <>
                     <VolumeX className="h-4 w-4 text-rose-400" />
-                    Unmute Industrial Audio
+                    {t.unmute}
                   </>
                 ) : (
                   <>
                     <Volume2 className="h-4 w-4 text-emerald-400" />
-                    Mute Industrial Audio
+                    {t.mute}
                   </>
                 )}
               </button>
@@ -543,7 +544,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
               >
                 <Usb className={`h-4 w-4 ${serialConnected ? 'text-emerald-400' : 'text-slate-400'}`} />
                 {serialConnected
-                  ? 'Disconnect USB Serial'
+                  ? t.usbDisconnect
                   : serialSupported
                     ? t.usbSerial
                     : 'USB Serial (OTG/Chrome)'}
@@ -559,7 +560,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
                   className="touch-target flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-300 hover:bg-slate-800"
                 >
                   <Wifi className={`h-4 w-4 ${wsConnected ? 'text-emerald-400' : 'text-slate-400'}`} />
-                  {wsConnected ? 'Disconnect ESP32 Wi-Fi' : t.wifiBridge}
+                  {wsConnected ? t.wifiDisconnect : t.wifiBridge}
                 </button>
               )}
 
@@ -588,7 +589,7 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
                 className="touch-target flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-300 hover:bg-slate-800"
               >
                 <HelpCircle className="h-4 w-4 text-sky-400" />
-                Quickstart Tour
+                {t.quickTour}
               </button>
             </div>
           </div>
@@ -639,7 +640,7 @@ export const FaultLabDrawer: React.FC<FaultLabDrawerProps> = ({
             {t.faultLabTitle}
           </span>
           <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
-            {activeFaults.length} Active
+            {t.activeCount(activeFaults.length)}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -727,8 +728,8 @@ export const FaultLabDrawer: React.FC<FaultLabDrawerProps> = ({
 
       {!hidden && activeDefs.length > 0 && (
         <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100">
-          <strong className="text-amber-300">Diagnostic Challenge:</strong>{' '}
-          {activeDefs[0].symptom}{' '}
+          <strong className="text-amber-300">{t.diagnosticChallenge}</strong>{' '}
+          {t.faultSymptoms[activeDefs[0].id] ?? activeDefs[0].symptom}{' '}
           <span className="text-sky-200">
             {t.hint}: {t.faultTips[activeDefs[0].id] ?? activeDefs[0].diagnosticTip}
           </span>
@@ -840,6 +841,7 @@ export const QuickIOStrip: React.FC<QuickIOStripProps> = ({
             <button
               key={inp.address}
               type="button"
+              data-input={inp.address}
               onPointerDown={() => {
                 if (!isToggle) {
                   HapticsBridge.light();
@@ -972,7 +974,10 @@ interface ProjectSelectorDialogProps {
   activeSceneId: FactorySceneId;
   activePresetId: string | null;
   activeMissionId: string | null;
-  activeLabel: string;
+  /** English name written into exported project files. */
+  exportLabel: string;
+  locale: Locale;
+  t: Translations;
   rungs: LadderRung[];
   badges: Record<string, number>;
   onSelectScene: (id: FactorySceneId) => void;
@@ -987,7 +992,9 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
   activeSceneId,
   activePresetId,
   activeMissionId,
-  activeLabel,
+  exportLabel,
+  locale,
+  t,
   rungs,
   badges,
   onSelectScene,
@@ -1006,14 +1013,14 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
       const text = await file.text();
       const parsed = parseProjectJsonText(text, Object.keys(FACTORY_SCENE_DESCRIPTORS));
       if (!parsed) {
-        setImportError('Invalid .plclab.json file format.');
+        setImportError(t.importInvalid);
         return;
       }
       setImportError(null);
       onImportProject(parsed);
       onClose();
     } catch {
-      setImportError('Failed to read project file.');
+      setImportError(t.importFailed);
     } finally {
       e.target.value = '';
     }
@@ -1024,7 +1031,7 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
       <div className="flex max-h-[88dvh] flex-col overflow-hidden">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 py-3">
           <h1 id={titleId} className="text-sm font-bold text-white">
-            3D Factory Scenes, Demos & Challenge Missions
+            {t.dialogTitle}
           </h1>
           <button
             type="button"
@@ -1040,22 +1047,22 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/70 px-4 py-2">
           <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
             <FileJson className="h-3.5 w-3.5 text-sky-400" />
-            Project Backup (.plclab.json)
+            {t.projectBackup}
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => exportProjectJsonFile(activeSceneId, rungs, activeLabel)}
+              onClick={() => exportProjectJsonFile(activeSceneId, rungs, exportLabel)}
               className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-sky-400"
             >
-              <Download className="h-3 w-3" /> Export JSON
+              <Download className="h-3 w-3" /> {t.exportJson}
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               className="flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
             >
-              <Upload className="h-3 w-3" /> Import JSON
+              <Upload className="h-3 w-3" /> {t.importJson}
             </button>
             <input
               ref={fileInputRef}
@@ -1074,11 +1081,11 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
           {/* 5 Switchable 3D Scenes */}
           <section>
             <h2 className="mb-2 text-xs font-bold tracking-wider text-sky-400 uppercase">
-              5 Interactive 3D Factory Environments
+              {t.scenesHeading(Object.keys(FACTORY_SCENE_DESCRIPTORS).length)}
             </h2>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {(Object.keys(FACTORY_SCENE_DESCRIPTORS) as FactorySceneId[]).map((sid) => {
-                const s = FACTORY_SCENE_DESCRIPTORS[sid];
+                const s = localized(FACTORY_SCENE_DESCRIPTORS[sid], locale);
                 const active = activeSceneId === sid && !activeMissionId;
                 return (
                   <button
@@ -1105,10 +1112,11 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
           {/* 7 Pre-Built Demos */}
           <section>
             <h2 className="mb-2 text-xs font-bold tracking-wider text-emerald-400 uppercase">
-              7 Pre-Built Industrial Demos
+              {t.demosHeading(DEMO_PROJECTS.length)}
             </h2>
             <div className="space-y-2">
-              {DEMO_PROJECTS.map((demo) => {
+              {DEMO_PROJECTS.map((preset) => {
+                const demo = localized(preset, locale);
                 const active = activePresetId === demo.id;
                 return (
                   <button
@@ -1129,7 +1137,7 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
                       <div className="mt-0.5 text-[11px] text-slate-400">{demo.subtitle}</div>
                     </div>
                     <span className="shrink-0 rounded bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-                      {FACTORY_SCENE_DESCRIPTORS[demo.sceneId].shortName}
+                      {localized(FACTORY_SCENE_DESCRIPTORS[demo.sceneId], locale).shortName}
                     </span>
                   </button>
                 );
@@ -1140,10 +1148,11 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
           {/* Challenge Mode Missions */}
           <section>
             <h2 className="mb-2 text-xs font-bold tracking-wider text-amber-400 uppercase">
-              Challenge Mode ({CHALLENGE_MISSIONS.length} Engineer Missions)
+              {t.missionsHeading(CHALLENGE_MISSIONS.length)}
             </h2>
             <div className="space-y-2">
               {CHALLENGE_MISSIONS.map((m) => {
+                const text = localized(m, locale);
                 const stars = badges[m.id] ?? 0;
                 const active = activeMissionId === m.id;
                 return (
@@ -1164,10 +1173,10 @@ export const ProjectSelectorDialog: React.FC<ProjectSelectorDialogProps> = ({
                       <div className="flex items-center gap-1.5 text-xs font-bold text-white">
                         <Wrench className="h-3.5 w-3.5 text-amber-400" />
                         <span>
-                          Mission {m.number}: {m.title}
+                          {t.mission} {m.number}: {text.title}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-[11px] text-slate-400">{m.goal}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">{text.goal}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-0.5">
                       {[1, 2, 3].map((s) => (
@@ -1342,77 +1351,6 @@ export const ArduinoExportDialog: React.FC<ArduinoExportDialogProps> = ({
   );
 };
 
-interface OnboardingTourProps {
-  step: number | null; // 0, 1, 2 or null
-  t?: Translations;
-  onNext: () => void;
-  onSkip: () => void;
-}
-
-export const OnboardingTour: React.FC<OnboardingTourProps> = ({
-  step,
-  t = TRANSLATIONS.en,
-  onNext,
-  onSkip,
-}) => {
-  if (step === null) return null;
-
-  const steps = [
-    {
-      title: t.tourStep1Title,
-      body: t.tourStep1Body,
-      posClass: 'top-14 right-2 sm:right-24',
-    },
-    {
-      title: t.tourStep2Title,
-      body: t.tourStep2Body,
-      posClass: 'bottom-3 left-1/2 -translate-x-1/2 sm:left-6 sm:translate-x-0 sm:bottom-6',
-    },
-    {
-      title: t.tourStep3Title,
-      body: t.tourStep3Body,
-      posClass: 'bottom-3 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-6 sm:bottom-6',
-    },
-  ];
-
-  const current = steps[step];
-  if (!current) return null;
-
-  return (
-    <div
-      role="dialog"
-      aria-labelledby="onboarding-tour-title"
-      className={`fixed z-40 w-[min(92vw,340px)] rounded-2xl border border-sky-400/70 bg-slate-900/95 p-3.5 text-slate-100 shadow-2xl backdrop-blur ${current.posClass}`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
-          STEP {step + 1} / 3
-        </span>
-        <button
-          type="button"
-          onClick={onSkip}
-          className="text-[11px] font-semibold text-slate-400 hover:text-white"
-        >
-          {t.skip}
-        </button>
-      </div>
-      <h2 id="onboarding-tour-title" className="mt-1.5 text-sm font-bold text-white">
-        {current.title}
-      </h2>
-      <p className="mt-1 text-xs leading-relaxed text-slate-300">{current.body}</p>
-      <div className="mt-3 flex items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={onNext}
-          className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-500"
-        >
-          {step < 2 ? t.next : t.gotIt}
-        </button>
-      </div>
-    </div>
-  );
-};
-
 interface MissionBannerProps {
   mission: PLCChallengeMission;
   statusText: string;
@@ -1435,10 +1373,12 @@ export const MissionBanner: React.FC<MissionBannerProps> = ({
   onExitMission,
 }) => {
   const [showHint, setShowHint] = useState(false);
+  const [showDetails, setShowDetails] = useState(true);
+  const detailsId = useId();
 
   return (
     <div
-      className={`border-b px-3 py-2 text-xs ${
+      className={`shrink-0 border-b px-3 py-2 text-xs ${
         passed
           ? 'border-emerald-500/50 bg-emerald-950/50'
           : 'border-amber-500/40 bg-amber-950/30'
@@ -1448,7 +1388,7 @@ export const MissionBanner: React.FC<MissionBannerProps> = ({
         <div className="flex items-center gap-2 font-bold text-white">
           <Award className={`h-4 w-4 ${passed ? 'text-emerald-400' : 'text-amber-400'}`} />
           <span>
-            Mission {mission.number}: {mission.title}
+            {t.mission} {mission.number}: {mission.title}
           </span>
           {passed && (
             <span className="rounded bg-emerald-500 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
@@ -1462,6 +1402,7 @@ export const MissionBanner: React.FC<MissionBannerProps> = ({
             onClick={() => {
               if (!showHint) onHintUsed();
               setShowHint((h) => !h);
+              setShowDetails(true);
             }}
             className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-sky-300 hover:border-sky-400"
           >
@@ -1475,35 +1416,50 @@ export const MissionBanner: React.FC<MissionBannerProps> = ({
           >
             {t.exit}
           </button>
+          <button
+            type="button"
+            aria-expanded={showDetails}
+            aria-controls={detailsId}
+            aria-label={showDetails ? t.hideDetails : t.showDetails}
+            title={showDetails ? t.hideDetails : t.showDetails}
+            onClick={() => setShowDetails((v) => !v)}
+            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-slate-300 hover:text-white"
+          >
+            <ChevronDown className={`h-3.5 w-3.5 transition ${showDetails ? 'rotate-180' : ''}`} />
+          </button>
         </div>
       </div>
-      <p className="mt-1 text-[11px] text-slate-300">{mission.goal}</p>
       <div
         className={`mt-1 font-mono text-[11px] font-semibold tabular-nums ${
           passed ? 'text-emerald-300' : 'text-amber-300'
         }`}
       >
-        Status: {statusText}
+        {t.status}: {statusText}
       </div>
-      <div className="mt-0.5 text-[10px] text-slate-400">{t.starRules(mission.maxRungs)}</div>
-      {mission.id === FAULT_MISSION_ID && !passed && onDiagnoseFault && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] font-bold text-amber-300 uppercase">Diagnose Fault:</span>
-          {MISSION_FAULT_POOL.map((fid) => (
-            <button
-              key={fid}
-              type="button"
-              onClick={() => onDiagnoseFault(fid)}
-              className="rounded border border-amber-500/40 bg-slate-900/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-200 hover:border-amber-400 hover:bg-amber-500/20"
-            >
-              {t.faultTitles[fid] ?? fid}
-            </button>
-          ))}
-        </div>
-      )}
-      {showHint && (
-        <div className="mt-1.5 rounded-lg border border-sky-500/30 bg-slate-900/90 px-2.5 py-1.5 text-[11px] text-sky-200">
-          💡 {mission.hint}
+      {showDetails && (
+        <div id={detailsId} className="mission-details scroll-touch">
+          <p className="mt-1 text-[11px] text-slate-300">{mission.goal}</p>
+          <div className="mt-0.5 text-[10px] text-slate-400">{t.starRules(mission.maxRungs)}</div>
+          {mission.id === FAULT_MISSION_ID && !passed && onDiagnoseFault && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-bold text-amber-300 uppercase">{t.diagnoseFault}</span>
+              {MISSION_FAULT_POOL.map((fid) => (
+                <button
+                  key={fid}
+                  type="button"
+                  onClick={() => onDiagnoseFault(fid)}
+                  className="rounded border border-amber-500/40 bg-slate-900/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-200 hover:border-amber-400 hover:bg-amber-500/20"
+                >
+                  {t.faultTitles[fid] ?? fid}
+                </button>
+              ))}
+            </div>
+          )}
+          {showHint && (
+            <div className="mt-1.5 rounded-lg border border-sky-500/30 bg-slate-900/90 px-2.5 py-1.5 text-[11px] text-sky-200">
+              💡 {mission.hint}
+            </div>
+          )}
         </div>
       )}
     </div>

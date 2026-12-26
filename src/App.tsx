@@ -14,6 +14,7 @@ import {
   LOCALE_STORAGE_KEY,
   TRANSLATIONS,
   loadSavedLocale,
+  localized,
   type Locale,
 } from './i18n/translations';
 import {
@@ -24,6 +25,7 @@ import {
 import { HapticsBridge } from './engine/HapticsBridge';
 import {
   FAULT_MISSION_ID,
+  claimReward,
   createMissionTelemetry,
   diagnoseFault,
   evaluateMission,
@@ -44,7 +46,9 @@ import {
   DEMO_PROJECTS,
   type PLCChallengeMission,
 } from './data/PLCProjects';
+import { TUTORIAL_FINISH } from './data/tutorial';
 import { LadderEditor } from './components/LadderEditor';
+import { Tutorial } from './components/Tutorial';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { extractSample, LogicAnalyzer, type ScopeSample } from './components/LogicAnalyzer';
 import { IOWatchTable } from './components/IOWatchTable';
@@ -53,7 +57,6 @@ import {
   ConfettiOverlay,
   FaultLabDrawer,
   MissionBanner,
-  OnboardingTour,
   ProjectSelectorDialog,
   QuickIOStrip,
   TopControlBar,
@@ -71,6 +74,13 @@ interface PersistedState {
   activePresetId: string | null;
   activeMissionId: string | null;
   rungs: LadderRung[];
+}
+
+/** Everything the tutorial puts aside and brings back when it ends. */
+interface TutorialBackup extends PersistedState {
+  telemetry: MissionTelemetry;
+  history: LadderRung[][];
+  historyIdx: number;
 }
 
 function loadSavedState(): PersistedState {
@@ -164,6 +174,10 @@ export default function App() {
     }
   });
 
+  const tutorialBackupRef = useRef<TutorialBackup | null>(null);
+  /** The tutorial's practice program is on screen, not the user's own work. */
+  const tutorialRunning = tourStep !== null && tourStep > 0;
+
   const audioRef = useRef<PLCAudioSynth | null>(null);
   if (!audioRef.current) {
     audioRef.current = new PLCAudioSynth();
@@ -199,7 +213,6 @@ export default function App() {
   const telemetryRef = useRef<MissionTelemetry>(initialTelemetry);
   const prevSnapRef = useRef<PLCSnapshot>(snapshot);
   const rungsRef = useRef<LadderRung[]>(rungs);
-  const missionPassedRef = useRef(false);
 
   const mainSplitRef = useRef<HTMLElement>(null);
   const viewportContainerRef = useRef<HTMLDivElement>(null);
@@ -307,6 +320,7 @@ export default function App() {
 
   // Persist workspace to localStorage automatically
   useEffect(() => {
+    if (tutorialRunning) return; // a reload must bring the user's own program back
     try {
       const payload: PersistedState = {
         sceneId,
@@ -318,7 +332,7 @@ export default function App() {
     } catch {
       // ignore quota error
     }
-  }, [sceneId, activePresetId, activeMissionId, rungs]);
+  }, [sceneId, activePresetId, activeMissionId, rungs, tutorialRunning]);
 
   useEffect(() => {
     try {
@@ -441,13 +455,15 @@ export default function App() {
   // Evaluate mission completion & award 3-star badge + confetti + haptics
   const missionEval = useMemo(() => {
     if (!activeMission) return null;
-    return evaluateMission(activeMission, snapshot, telemetryRef.current, rungs);
-  }, [activeMission, snapshot, rungs]);
+    return evaluateMission(activeMission, snapshot, telemetryRef.current, rungs, locale);
+  }, [activeMission, snapshot, rungs, locale]);
 
   useEffect(() => {
-    if (activeMission && missionEval?.passed && !missionPassedRef.current) {
-      missionPassedRef.current = true;
-      telemetryRef.current.awardedStars = missionEval.stars;
+    if (
+      activeMission &&
+      missionEval?.passed &&
+      claimReward(telemetryRef.current, activeMission.id, missionEval.stars)
+    ) {
       audioRef.current?.playSuccessChime();
       HapticsBridge.success();
       setConfettiActive(true);
@@ -496,8 +512,8 @@ export default function App() {
     }
     prevSnapRef.current = snap;
     setSnapshot(snap);
-    showToast(`Executed scan #${snap.scanCount} (+${snap.configuredScanRateMs}ms)`);
-  }, [showToast]);
+    showToast(t.toastScan(snap.scanCount, snap.configuredScanRateMs));
+  }, [showToast, t]);
 
   const handleToggleWs = useCallback(async () => {
     audioRef.current?.playUiClick();
@@ -505,11 +521,11 @@ export default function App() {
     if (bridge.isConnected()) {
       bridge.disconnect();
       setWsConnected(false);
-      showToast('ESP32 Wi-Fi WebSocket disconnected');
+      showToast(t.toastWsOff);
       return;
     }
     const url = window.prompt(
-      'Enter ESP32 WebSocket URL (e.g. ws://192.168.4.1:81):',
+      t.promptWsUrl,
       'ws://192.168.4.1:81'
     );
     if (!url) return;
@@ -531,8 +547,8 @@ export default function App() {
         if (err) showToast(err);
       }
     );
-    if (ok) showToast(`Connected to ESP32 Wi-Fi (${url})`);
-  }, [showToast]);
+    if (ok) showToast(t.toastWsOn(url));
+  }, [showToast, t]);
 
   /** Drops mission state on the way out, including mission 9's hidden fault. */
   const leaveMission = useCallback(() => {
@@ -540,7 +556,6 @@ export default function App() {
       engineRef.current?.clearFaults();
     }
     telemetryRef.current = createMissionTelemetry(null);
-    missionPassedRef.current = false;
     setActiveMissionId(null);
   }, []);
 
@@ -559,9 +574,9 @@ export default function App() {
         const snap = engineRef.current!.getSnapshot();
         threeRef.current?.applySnapshot(snap);
         setSnapshot(snap);
-        showToast('Correct diagnosis! Fault cleared.');
+        showToast(t.toastDiagnosisRight);
       } else {
-        showToast(`Not ${guessId} — inspect Timing Scope & 3D behavior again!`);
+        showToast(t.toastDiagnosisWrong(t.faultTitles[guessId] ?? guessId));
       }
     },
     [showToast, t]
@@ -579,7 +594,6 @@ export default function App() {
     if (telemetryRef.current.injectedMissionFault) {
       engine.setActiveFaults([telemetryRef.current.injectedMissionFault]);
     }
-    missionPassedRef.current = false;
     const snap = engine.getSnapshot();
     prevSnapRef.current = snap;
     threeRef.current?.applySnapshot(snap);
@@ -651,14 +665,14 @@ export default function App() {
   const handleToggleSerial = useCallback(async () => {
     audioRef.current?.playUiClick();
     if (!WebSerialBridge.isSupported()) {
-      showToast('Web Serial requires Chrome, Edge, or Android OTG');
+      showToast(t.toastSerialUnsupported);
       return;
     }
     const bridge = serialRef.current!;
     if (bridge.isConnected()) {
       await bridge.disconnect();
       setSerialConnected(false);
-      showToast('Arduino USB Serial disconnected');
+      showToast(t.toastSerialOff);
       return;
     }
     try {
@@ -671,15 +685,15 @@ export default function App() {
         },
         () => {
           setSerialConnected(false);
-          showToast('Arduino USB Serial disconnected');
+          showToast(t.toastSerialOff);
         }
       );
       setSerialConnected(ok);
-      if (ok) showToast('Arduino USB Serial linked at 115200 baud');
+      if (ok) showToast(t.toastSerialOn);
     } catch {
-      showToast('USB Serial connection cancelled or failed');
+      showToast(t.toastSerialFailed);
     }
-  }, [showToast]);
+  }, [showToast, t]);
 
   const handleShareLink = useCallback(async () => {
     audioRef.current?.playUiClick();
@@ -689,45 +703,51 @@ export default function App() {
     const fullUrl = window.location.href;
     try {
       await navigator.clipboard.writeText(fullUrl);
-      showToast('Shareable project URL copied to clipboard!');
+      showToast(t.toastLinkCopied);
     } catch {
-      showToast('Project URL updated in address bar');
+      showToast(t.toastLinkInBar);
     }
-  }, [sceneId, rungs, showToast]);
+  }, [sceneId, rungs, showToast, t]);
+
+  /**
+   * Stops the PLC and shows a scene with a clean machine. The 3D view must get the
+   * stopped snapshot too, or the new machine keeps following the old outputs.
+   */
+  const openScene = useCallback((id: FactorySceneId, faults: FaultId[] = []) => {
+    const engine = engineRef.current!;
+    engine.setRunning(false);
+    engine.resetMemory();
+    engine.setActiveFaults(faults);
+    setMysteryFaultActive(false);
+    setSceneId(id);
+    scopeSamplesRef.current = [];
+    const snap = engine.getSnapshot();
+    prevSnapRef.current = snap;
+    threeRef.current?.applySnapshot(snap);
+    threeRef.current?.loadScene(id);
+    setSnapshot(snap);
+  }, []);
 
   const handleImportProject = useCallback(
     (payload: SharedProjectPayload) => {
       audioRef.current?.playUiClick();
-      const engine = engineRef.current!;
-      engine.setRunning(false);
-      engine.resetMemory();
-      const cloned = structuredClone(payload.rungs);
-      engine.setProgram(cloned);
-      commitRungsWithHistory(cloned, true);
-      setSceneId(payload.sceneId);
-      setActivePresetId(null);
       leaveMission();
-      threeRef.current?.loadScene(payload.sceneId);
-      setSnapshot(engine.getSnapshot());
-      showToast(`Imported project (${FACTORY_SCENE_DESCRIPTORS[payload.sceneId].shortName})`);
+      openScene(payload.sceneId);
+      commitRungsWithHistory(structuredClone(payload.rungs), true);
+      setActivePresetId(null);
+      showToast(t.toastImported(localized(FACTORY_SCENE_DESCRIPTORS[payload.sceneId], locale).shortName));
     },
-    [commitRungsWithHistory, leaveMission, showToast]
+    [commitRungsWithHistory, leaveMission, openScene, showToast, t, locale]
   );
 
   const handleSelectScene = useCallback(
     (id: FactorySceneId) => {
       audioRef.current?.playUiClick();
-      const engine = engineRef.current!;
-      engine.setRunning(false);
-      engine.resetMemory();
-      setSceneId(id);
       leaveMission();
+      openScene(id);
       setActivePresetId(null);
-      scopeSamplesRef.current = [];
-      threeRef.current?.loadScene(id);
-      setSnapshot(engine.getSnapshot());
     },
-    [leaveMission]
+    [leaveMission, openScene]
   );
 
   const handleSelectDemo = useCallback(
@@ -735,44 +755,25 @@ export default function App() {
       const demo = DEMO_PROJECTS.find((d) => d.id === demoId);
       if (!demo) return;
       audioRef.current?.playUiClick();
-      const engine = engineRef.current!;
-      engine.setRunning(false);
-      engine.resetMemory();
-      const clonedRungs = structuredClone(demo.rungs);
-      engine.setProgram(clonedRungs);
-      commitRungsWithHistory(clonedRungs, true);
-      setSceneId(demo.sceneId);
-      setActivePresetId(demo.id);
       leaveMission();
-      scopeSamplesRef.current = [];
-      threeRef.current?.loadScene(demo.sceneId);
-      setSnapshot(engine.getSnapshot());
+      openScene(demo.sceneId);
+      commitRungsWithHistory(structuredClone(demo.rungs), true);
+      setActivePresetId(demo.id);
     },
-    [commitRungsWithHistory, leaveMission]
+    [commitRungsWithHistory, leaveMission, openScene]
   );
 
   const handleSelectMission = useCallback(
     (mission: PLCChallengeMission) => {
       audioRef.current?.playUiClick();
-      const engine = engineRef.current!;
-      engine.setRunning(false);
-      engine.resetMemory();
-      const cloned = structuredClone(mission.starterRungs);
-      engine.setProgram(cloned);
-      commitRungsWithHistory(cloned, true);
-      setSceneId(mission.sceneId);
+      telemetryRef.current = createMissionTelemetry(mission.id);
+      const hiddenFault = telemetryRef.current.injectedMissionFault;
+      openScene(mission.sceneId, hiddenFault ? [hiddenFault] : []);
+      commitRungsWithHistory(structuredClone(mission.starterRungs), true);
       setActiveMissionId(mission.id);
       setActivePresetId(null);
-      telemetryRef.current = createMissionTelemetry(mission.id);
-      setMysteryFaultActive(false);
-      missionPassedRef.current = false;
-      scopeSamplesRef.current = [];
-      const hiddenFault = telemetryRef.current.injectedMissionFault;
-      engine.setActiveFaults(hiddenFault ? [hiddenFault] : []);
-      threeRef.current?.loadScene(mission.sceneId);
-      setSnapshot(engine.getSnapshot());
     },
-    [commitRungsWithHistory]
+    [commitRungsWithHistory, openScene]
   );
 
   const handleToggleMute = useCallback(() => {
@@ -793,14 +794,63 @@ export default function App() {
     });
   }, []);
 
-  const finishTour = useCallback(() => {
+  const beginTutorial = () => {
+    audioRef.current?.unlock();
+    tutorialBackupRef.current = {
+      sceneId,
+      activePresetId,
+      activeMissionId,
+      rungs,
+      telemetry: telemetryRef.current,
+      history: historyRef.current,
+      historyIdx: historyIdxRef.current,
+    };
+    setFaultLabOpen(false);
+    setExpandMode('split');
+    setWorkbenchTab('ladder');
+    handleSelectDemo(DEMO_PROJECTS[0].id);
+    setTourStep(1);
+  };
+
+  const endTutorial = () => {
+    const backup = tutorialBackupRef.current;
+    tutorialBackupRef.current = null;
+    if (backup) {
+      const telemetry = restartMissionAttempt(backup.telemetry);
+      telemetryRef.current = telemetry;
+      openScene(backup.sceneId, telemetry.injectedMissionFault ? [telemetry.injectedMissionFault] : []);
+      applyRungs(backup.rungs);
+      historyRef.current = backup.history;
+      historyIdxRef.current = backup.historyIdx;
+      setHistoryMeta({ idx: backup.historyIdx, len: backup.history.length });
+      setActiveMissionId(backup.activeMissionId);
+      setActivePresetId(backup.activePresetId);
+    }
     setTourStep(null);
     try {
       localStorage.setItem(STORAGE_ONBOARDED_KEY, '1');
     } catch {
       // ignore
     }
-  }, []);
+  };
+
+  /** True when the program put aside is more than the untouched first demo. */
+  const tutorialHidesOwnWork = () => {
+    const backup = tutorialBackupRef.current;
+    if (!backup) return false;
+    const demo = DEMO_PROJECTS[0];
+    return backup.activePresetId !== demo.id || JSON.stringify(backup.rungs) !== JSON.stringify(demo.rungs);
+  };
+
+  const handleTutorialNext = () => {
+    const next = (tourStep ?? 0) + 1;
+    setTourStep(next);
+    if (next === TUTORIAL_FINISH) {
+      HapticsBridge.success();
+      audioRef.current?.playSuccessChime();
+      setConfettiActive(true);
+    }
+  };
 
   const handleDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -821,13 +871,19 @@ export default function App() {
     window.addEventListener('pointerup', onUp);
   };
 
-  const activeLabel = useMemo(() => {
-    if (activeMission) return `Mission ${activeMission.number}: ${activeMission.title}`;
-    if (activePresetId) {
-      return DEMO_PROJECTS.find((d) => d.id === activePresetId)?.title ?? 'Custom Program';
+  const labelIn = (lang: Locale) => {
+    const words = TRANSLATIONS[lang];
+    if (activeMission) {
+      return `${words.mission} ${activeMission.number}: ${localized(activeMission, lang).title}`;
     }
-    return `${FACTORY_SCENE_DESCRIPTORS[sceneId].shortName} (Custom)`;
-  }, [activeMission, activePresetId, sceneId]);
+    const demo = DEMO_PROJECTS.find((d) => d.id === activePresetId);
+    if (demo) return localized(demo, lang).title;
+    return `${localized(FACTORY_SCENE_DESCRIPTORS[sceneId], lang).shortName} (${words.custom})`;
+  };
+  const activeLabel = labelIn(locale);
+  /** Exported files keep English names, which every toolchain accepts. */
+  const exportLabel = labelIn('en');
+  const activeDemo = DEMO_PROJECTS.find((d) => d.id === activePresetId);
 
   const totalEarnedStars = useMemo(
     () => Object.values(badges).reduce((sum, s) => sum + s, 0),
@@ -841,15 +897,24 @@ export default function App() {
         onDone={() => setConfettiActive(false)}
       />
 
-      <OnboardingTour
-        step={tourStep}
-        t={t}
-        onNext={() => {
-          if (tourStep !== null && tourStep < 2) setTourStep(tourStep + 1);
-          else finishTour();
-        }}
-        onSkip={finishTour}
-      />
+      {tourStep !== null && (
+        <Tutorial
+          step={tourStep}
+          snapshot={snapshot}
+          rungs={rungs}
+          locale={locale}
+          hasOwnProgram={tutorialHidesOwnWork()}
+          onBegin={beginTutorial}
+          onNext={handleTutorialNext}
+          onStepDone={() => HapticsBridge.light()}
+          onExit={endTutorial}
+          onPlayMission={() => {
+            endTutorial();
+            handleSelectMission(CHALLENGE_MISSIONS[0]);
+          }}
+          onToggleLocale={handleToggleLocale}
+        />
+      )}
 
       {toastMsg && (
         <div
@@ -929,8 +994,9 @@ export default function App() {
           }`}
         >
           <ErrorBoundary scope="viewport3d">
-            <div className="relative min-h-[180px] flex-1 overflow-hidden bg-[#090f1d]">
-              <div ref={viewportContainerRef} className="h-full w-full" />
+            <div className="viewport-3d relative flex-1 overflow-hidden bg-[#090f1d]">
+              {/* Absolute, so the canvas size never props the pane open */}
+              <div ref={viewportContainerRef} className="absolute inset-0" />
 
               {contextLost && (
                 <div
@@ -1000,7 +1066,7 @@ export default function App() {
                     }`}
                   />
                   <span className="truncate font-semibold text-slate-200">
-                    {FACTORY_SCENE_DESCRIPTORS[sceneId].shortName}
+                    {localized(FACTORY_SCENE_DESCRIPTORS[sceneId], locale).shortName}
                   </span>
                   <span className="hidden text-slate-500 sm:inline">•</span>
                   <span className="hidden shrink-0 font-mono text-[10px] text-slate-400 tabular-nums sm:inline">
@@ -1129,10 +1195,10 @@ export default function App() {
               </div>
 
               {/* Active Demo Hint Pill */}
-              {activePresetId && !snapshot.running && !hintDismissed && (
+              {activePresetId && !snapshot.running && !hintDismissed && tourStep === null && (
                 <div className="pointer-events-none absolute right-2 bottom-2 left-2 flex items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-slate-950/85 px-2.5 py-1 text-[10px] text-sky-200 backdrop-blur sm:px-3 sm:py-1.5 sm:text-[11px]">
                   <span className="line-clamp-2 min-w-0">
-                    {DEMO_PROJECTS.find((d) => d.id === activePresetId)?.hint}
+                    {activeDemo && localized(activeDemo, locale).hint}
                   </span>
                   <button
                     type="button"
@@ -1193,7 +1259,7 @@ export default function App() {
           {activeMission && missionEval && (
             <MissionBanner
               key={activeMission.id}
-              mission={activeMission}
+              mission={localized(activeMission, locale)}
               statusText={missionEval.statusText}
               passed={missionEval.passed}
               stars={missionEval.stars}
@@ -1231,7 +1297,8 @@ export default function App() {
                 }`}
               >
                 <Layers className="h-3.5 w-3.5" />
-                <span>{t.ladderTabShort}<span className="hidden sm:inline"> Editor</span></span>
+                <span className="sm:hidden">{t.ladderTabShort}</span>
+                <span className="hidden sm:inline">{t.ladderTab}</span>
               </button>
               <button
                 type="button"
@@ -1327,7 +1394,9 @@ export default function App() {
         activeSceneId={sceneId}
         activePresetId={activePresetId}
         activeMissionId={activeMissionId}
-        activeLabel={activeLabel}
+        exportLabel={exportLabel}
+        locale={locale}
+        t={t}
         rungs={rungs}
         badges={badges}
         onSelectScene={handleSelectScene}
@@ -1340,7 +1409,7 @@ export default function App() {
         open={arduinoDialogOpen}
         onClose={() => setArduinoDialogOpen(false)}
         rungs={rungs}
-        projectName={activeLabel}
+        projectName={exportLabel}
         sceneId={sceneId}
         t={t}
       />

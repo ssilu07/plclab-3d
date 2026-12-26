@@ -127,9 +127,22 @@ dialog.hmi-sheet-dialog {
 }
 
 .workbench-pane-3d {
-  min-height: 244px;
+  /* Never shorter than the 3D view plus its whole I/O strip, or they cover the editor */
+  min-height: max-content;
   height: 44%;
   width: 100%;
+}
+
+.viewport-3d {
+  min-height: 180px;
+}
+
+/* Small screens: long mission texts scroll, so the ladder keeps its space */
+@media (max-width: 767px), (orientation: landscape) and (max-height: 520px) {
+  .mission-details {
+    max-height: 20dvh;
+    overflow-y: auto;
+  }
 }
 
 .workbench-pane-ladder {
@@ -166,6 +179,10 @@ dialog.hmi-sheet-dialog {
 
 /* Compact QuickIOStrip adjustments for mobile landscape (short viewports) */
 @media (orientation: landscape) and (max-height: 520px) {
+  .viewport-3d {
+    min-height: 90px;
+  }
+
   .landscape-io-compact {
     padding-top: 0.25rem;
     padding-bottom: 0.25rem;
@@ -301,4 +318,50 @@ input[type="range"].hmi-slider:focus-visible {
 .safe-area-x {
   padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
   padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
+/* Tutorial: the hand taps the control that the spotlight ring marks */
+.tutorial-ring {
+  border: 2px solid #38bdf8;
+  animation: tutorial-ring 1.2s ease-out infinite;
+}
+
+.tutorial-hand {
+  --tap: 10px;
+  filter: drop-shadow(0 4px 6px rgb(0 0 0 / 0.6));
+  animation: tutorial-tap 1.2s ease-in-out infinite;
+}
+
+.tutorial-hand-above {
+  --tap: -10px;
+  filter: drop-shadow(0 4px 6px rgb(0 0 0 / 0.6));
+  animation: tutorial-tap 1.2s ease-in-out infinite;
+}
+
+@keyframes tutorial-tap {
+  0%,
+  100% {
+    transform: translateY(var(--tap));
+  }
+  50% {
+    transform: translateY(0) scale(0.92);
+  }
+}
+
+@keyframes tutorial-ring {
+  0%,
+  45% {
+    box-shadow: 0 0 0 0 rgb(56 189 248 / 0.7);
+  }
+  100% {
+    box-shadow: 0 0 0 14px rgb(56 189 248 / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-ring,
+  .tutorial-hand,
+  .tutorial-hand-above {
+    animation: none;
+  }
 }
