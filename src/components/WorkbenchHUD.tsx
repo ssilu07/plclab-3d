@@ -35,6 +35,7 @@ import {
   type LadderRung,
   type PLCSnapshot,
 } from '../engine/PLCScanEngine';
+import { FAULT_MISSION_ID, MISSION_FAULT_POOL } from '../engine/missionProgress';
 import type { FactorySceneId } from '../three/FactoryScenes3D';
 import { FACTORY_SCENE_DESCRIPTORS } from '../three/FactoryScenes3D';
 import {
@@ -600,6 +601,11 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
 interface FaultLabDrawerProps {
   open: boolean;
   activeFaults: FaultId[];
+  /** Hide which fault is active so the learner has to diagnose it. */
+  concealed?: boolean;
+  /** Fault mission running: its fault cannot be replaced, cleared or revealed here. */
+  locked?: boolean;
+  onReveal: () => void;
   t?: Translations;
   onToggleFault: (id: FaultId) => void;
   onInjectMystery: () => void;
@@ -610,6 +616,9 @@ interface FaultLabDrawerProps {
 export const FaultLabDrawer: React.FC<FaultLabDrawerProps> = ({
   open,
   activeFaults,
+  concealed = false,
+  locked = false,
+  onReveal,
   t = TRANSLATIONS.en,
   onToggleFault,
   onInjectMystery,
@@ -618,6 +627,7 @@ export const FaultLabDrawer: React.FC<FaultLabDrawerProps> = ({
 }) => {
   if (!open) return null;
 
+  const hidden = concealed && activeFaults.length > 0;
   const activeDefs = FAULT_DEFINITIONS.filter((f) => activeFaults.includes(f.id));
 
   return (
@@ -636,14 +646,24 @@ export const FaultLabDrawer: React.FC<FaultLabDrawerProps> = ({
           <button
             type="button"
             onClick={onInjectMystery}
-            className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+            disabled={locked}
+            className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
           >
             <Shuffle className="h-3 w-3" /> {t.randomFault}
           </button>
+          {hidden && !locked && (
+            <button
+              type="button"
+              onClick={onReveal}
+              className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+            >
+              {t.reveal}
+            </button>
+          )}
           <button
             type="button"
             onClick={onClearAll}
-            disabled={activeFaults.length === 0}
+            disabled={locked || activeFaults.length === 0}
             className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:border-emerald-400 disabled:opacity-40"
           >
             {t.clearAll}
@@ -661,12 +681,13 @@ export const FaultLabDrawer: React.FC<FaultLabDrawerProps> = ({
 
       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
         {FAULT_DEFINITIONS.map((f) => {
-          const on = activeFaults.includes(f.id);
+          const on = !hidden && activeFaults.includes(f.id);
           return (
             <button
               key={f.id}
               type="button"
-              aria-pressed={on}
+              aria-pressed={hidden ? undefined : on}
+              disabled={hidden || locked}
               onClick={() => {
                 HapticsBridge.medium();
                 onToggleFault(f.id);
@@ -691,14 +712,20 @@ export const FaultLabDrawer: React.FC<FaultLabDrawerProps> = ({
                   on ? 'bg-rose-500 text-white' : 'bg-slate-800 text-slate-500'
                 }`}
               >
-                {on ? 'FAULT' : 'OK'}
+                {hidden ? '?' : on ? 'FAULT' : 'OK'}
               </span>
             </button>
           );
         })}
       </div>
 
-      {activeDefs.length > 0 && (
+      {hidden && (
+        <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100">
+          {t.hiddenFaultNote}
+        </div>
+      )}
+
+      {!hidden && activeDefs.length > 0 && (
         <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100">
           <strong className="text-amber-300">Diagnostic Challenge:</strong>{' '}
           {activeDefs[0].symptom}{' '}
@@ -1393,6 +1420,7 @@ interface MissionBannerProps {
   stars: number;
   t?: Translations;
   onDiagnoseFault?: (faultId: FaultId) => void;
+  onHintUsed: () => void;
   onExitMission: () => void;
 }
 
@@ -1403,6 +1431,7 @@ export const MissionBanner: React.FC<MissionBannerProps> = ({
   stars,
   t = TRANSLATIONS.en,
   onDiagnoseFault,
+  onHintUsed,
   onExitMission,
 }) => {
   const [showHint, setShowHint] = useState(false);
@@ -1430,7 +1459,10 @@ export const MissionBanner: React.FC<MissionBannerProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setShowHint((h) => !h)}
+            onClick={() => {
+              if (!showHint) onHintUsed();
+              setShowHint((h) => !h);
+            }}
             className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-sky-300 hover:border-sky-400"
           >
             <HelpCircle className="h-3 w-3" />
@@ -1453,10 +1485,11 @@ export const MissionBanner: React.FC<MissionBannerProps> = ({
       >
         Status: {statusText}
       </div>
-      {mission.id === 'mission-9' && !passed && onDiagnoseFault && (
+      <div className="mt-0.5 text-[10px] text-slate-400">{t.starRules(mission.maxRungs)}</div>
+      {mission.id === FAULT_MISSION_ID && !passed && onDiagnoseFault && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <span className="text-[10px] font-bold text-amber-300 uppercase">Diagnose Fault:</span>
-          {(['I0_2_OPEN', 'I0_2_SHORT', 'I0_1_WELDED', 'Q0_2_JAM'] as FaultId[]).map((fid) => (
+          {MISSION_FAULT_POOL.map((fid) => (
             <button
               key={fid}
               type="button"

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Activity, Camera, Eye, EyeOff, Layers, RotateCcw, Table2, X } from 'lucide-react';
 import {
-  FAULT_DEFINITIONS,
   PLCScanEngine,
   type FaultId,
   type ForceMode,
@@ -24,6 +23,16 @@ import {
 } from './engine/ProjectShare';
 import { HapticsBridge } from './engine/HapticsBridge';
 import {
+  FAULT_MISSION_ID,
+  createMissionTelemetry,
+  diagnoseFault,
+  evaluateMission,
+  pickMysteryFault,
+  restartMissionAttempt,
+  updateMissionTelemetry,
+  type MissionTelemetry,
+} from './engine/missionProgress';
+import {
   FACTORY_SCENE_DESCRIPTORS,
   FactoryScenes3D,
   type CameraPresetId,
@@ -33,8 +42,6 @@ import {
 import {
   CHALLENGE_MISSIONS,
   DEMO_PROJECTS,
-  INITIAL_TELEMETRY,
-  type ChallengeTelemetry,
   type PLCChallengeMission,
 } from './data/PLCProjects';
 import { LadderEditor } from './components/LadderEditor';
@@ -134,6 +141,7 @@ export default function App() {
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   const [arduinoDialogOpen, setArduinoDialogOpen] = useState(false);
   const [faultLabOpen, setFaultLabOpen] = useState(false);
+  const [mysteryFaultActive, setMysteryFaultActive] = useState(false);
   const [show3DTags, setShow3DTags] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPresetId>('iso');
   const [projectedTags, setProjectedTags] = useState<ProjectedTag[]>([]);
@@ -161,9 +169,17 @@ export default function App() {
     audioRef.current = new PLCAudioSynth();
   }
 
+  const initialTelemetry = useMemo(
+    () => createMissionTelemetry(initialState.activeMissionId),
+    [initialState]
+  );
   const engineRef = useRef<PLCScanEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new PLCScanEngine(initialState.rungs);
+    // A reloaded fault mission needs its hidden fault back in the engine
+    if (initialTelemetry.injectedMissionFault) {
+      engineRef.current.setActiveFaults([initialTelemetry.injectedMissionFault]);
+    }
   }
 
   const serialRef = useRef<WebSerialBridge | null>(null);
@@ -180,8 +196,9 @@ export default function App() {
 
   const [snapshot, setSnapshot] = useState<PLCSnapshot>(() => engineRef.current!.getSnapshot());
   const scopeSamplesRef = useRef<ScopeSample[]>([]);
-  const telemetryRef = useRef<ChallengeTelemetry>({ ...INITIAL_TELEMETRY });
+  const telemetryRef = useRef<MissionTelemetry>(initialTelemetry);
   const prevSnapRef = useRef<PLCSnapshot>(snapshot);
+  const rungsRef = useRef<LadderRung[]>(rungs);
   const missionPassedRef = useRef(false);
 
   const mainSplitRef = useRef<HTMLElement>(null);
@@ -208,6 +225,32 @@ export default function App() {
     [activeMissionId]
   );
 
+  /**
+   * Starts a clean mission attempt: progress, program memory and crate score all
+   * restart together, so leftovers of an earlier attempt can never count.
+   */
+  const startNewAttempt = useCallback(() => {
+    const tel = telemetryRef.current;
+    if (tel.missionId === null || tel.done) return;
+    telemetryRef.current = restartMissionAttempt(tel);
+    engineRef.current!.clearProgramState();
+    threeRef.current?.resetSortStats();
+    prevSnapRef.current = engineRef.current!.getSnapshot();
+  }, []);
+
+  /** Applies a new program; a logic change (not a comment) restarts the attempt. */
+  const applyRungs = useCallback(
+    (nextRungs: LadderRung[]) => {
+      const logicOf = (list: LadderRung[]) =>
+        JSON.stringify(list, (key, value) => (key === 'comment' ? undefined : value));
+      if (logicOf(nextRungs) !== logicOf(rungsRef.current)) startNewAttempt();
+      rungsRef.current = nextRungs;
+      engineRef.current!.setProgram(nextRungs);
+      setRungs(nextRungs);
+    },
+    [startNewAttempt]
+  );
+
   const commitRungsWithHistory = useCallback((nextRungs: LadderRung[], resetHistory = false) => {
     const cloned = structuredClone(nextRungs);
     if (resetHistory) {
@@ -223,24 +266,24 @@ export default function App() {
       historyIdxRef.current = sliced.length - 1;
     }
     setHistoryMeta({ idx: historyIdxRef.current, len: historyRef.current.length });
-    setRungs(nextRungs);
-  }, []);
+    applyRungs(nextRungs);
+  }, [applyRungs]);
 
   const handleUndo = useCallback(() => {
     if (historyIdxRef.current <= 0) return;
     historyIdxRef.current -= 1;
     const snapRungs = structuredClone(historyRef.current[historyIdxRef.current]);
     setHistoryMeta({ idx: historyIdxRef.current, len: historyRef.current.length });
-    setRungs(snapRungs);
-  }, []);
+    applyRungs(snapRungs);
+  }, [applyRungs]);
 
   const handleRedo = useCallback(() => {
     if (historyIdxRef.current >= historyRef.current.length - 1) return;
     historyIdxRef.current += 1;
     const snapRungs = structuredClone(historyRef.current[historyIdxRef.current]);
     setHistoryMeta({ idx: historyIdxRef.current, len: historyRef.current.length });
-    setRungs(snapRungs);
-  }, []);
+    applyRungs(snapRungs);
+  }, [applyRungs]);
 
   // Global Ctrl+Z / Ctrl+Y shortcuts
   useEffect(() => {
@@ -317,9 +360,7 @@ export default function App() {
         }
       },
       onSortEvent: (stats) => {
-        telemetryRef.current.metalCratesSorted = stats.metalPushed;
-        telemetryRef.current.cardboardCratesPassed = stats.cardboardPassed;
-        telemetryRef.current.cardboardCratesWronglyPushed = stats.cardboardPushed;
+        telemetryRef.current.sort = stats;
       },
       onContextLostChange: (lost) => {
         setContextLost(lost);
@@ -367,60 +408,7 @@ export default function App() {
 
       // Update challenge telemetry when mission is active
       if (activeMission) {
-        const tel = telemetryRef.current;
-        const prev = prevSnapRef.current;
-        tel.elapsedRunSeconds += snap.configuredScanRateMs / 1000;
-
-        if (snap.outputs[0] && !snap.inputs[0]) {
-          tel.sawMotorOnWithButtonReleased = true;
-        }
-        if (prev.outputs[0] && !snap.outputs[0] && snap.inputs[1]) {
-          tel.sawMotorStoppedByEStop = true;
-        }
-        if (snap.outputs[0] && snap.inputs[2]) {
-          tel.sawSensorTriggeredWhileRunning = true;
-        }
-        if (
-          tel.sawSensorTriggeredWhileRunning &&
-          prev.outputs[0] &&
-          !snap.outputs[0] &&
-          !snap.inputs[1] &&
-          Object.values(snap.timers).some((t) => t.dn && t.pt >= 2500)
-        ) {
-          tel.sawTimerDoneStopMotor = true;
-        }
-        if (snap.counters.C0.cv >= 3 && snap.outputs[2]) {
-          tel.sawCounterReachedTargetAndPushed = true;
-        }
-        if (!snap.inputs[2] && snap.outputs[0]) {
-          tel.sawPumpFillOnLow = true;
-        }
-        if (snap.inputs[3] && !snap.outputs[0]) {
-          tel.sawPumpStopOnHigh = true;
-        }
-        if (snap.inputs[2] && !snap.outputs[0]) {
-          tel.sawGateOpenedToLimit = true;
-        }
-        if (snap.inputs[4] && !snap.outputs[1]) {
-          tel.sawGateCloseBlockedByPhotoEye = true;
-        }
-        // Mission 7: PID tank level hold (65% ± 4% for 6s)
-        const levelPct = (snap.analogInputs[0] ?? 0) / 10;
-        if (Math.abs(levelPct - 65) <= 4 && (snap.analogOutputs[0] ?? 0) >= 0) {
-          tel.pidStableSeconds += snap.configuredScanRateMs / 1000;
-        } else {
-          tel.pidStableSeconds = Math.max(0, tel.pidStableSeconds - snap.configuredScanRateMs / 2000);
-        }
-        // Mission 8: Smart traffic light sequencer (NS Q0.2 vs EW Q0.5)
-        if (snap.outputs[2] && snap.outputs[5]) {
-          tel.trafficConflictDetected = true;
-        }
-        if (snap.outputs[2] && !snap.outputs[5]) {
-          tel.sawTrafficNsGreen = true;
-        }
-        if (snap.outputs[5] && !snap.outputs[2]) {
-          tel.sawTrafficEwGreen = true;
-        }
+        updateMissionTelemetry(telemetryRef.current, prevSnapRef.current, snap, rungsRef.current);
       }
 
       prevSnapRef.current = snap;
@@ -453,12 +441,13 @@ export default function App() {
   // Evaluate mission completion & award 3-star badge + confetti + haptics
   const missionEval = useMemo(() => {
     if (!activeMission) return null;
-    return activeMission.checkCompleted(snapshot, telemetryRef.current, rungs);
+    return evaluateMission(activeMission, snapshot, telemetryRef.current, rungs);
   }, [activeMission, snapshot, rungs]);
 
   useEffect(() => {
     if (activeMission && missionEval?.passed && !missionPassedRef.current) {
       missionPassedRef.current = true;
+      telemetryRef.current.awardedStars = missionEval.stars;
       audioRef.current?.playSuccessChime();
       HapticsBridge.success();
       setConfettiActive(true);
@@ -475,15 +464,17 @@ export default function App() {
     HapticsBridge.medium();
     const engine = engineRef.current!;
     const nextRun = !engine.isRunning();
+    if (nextRun) startNewAttempt();
     engine.setRunning(nextRun);
     if (!nextRun) {
       audioRef.current?.setMotorHum(false);
       audioRef.current?.setAlarmBuzzer(false);
     }
     const snap = engine.getSnapshot();
+    prevSnapRef.current = snap;
     threeRef.current?.applySnapshot(snap);
     setSnapshot(snap);
-  }, []);
+  }, [startNewAttempt]);
 
   const handleStepOnce = useCallback(() => {
     audioRef.current?.unlock();
@@ -543,13 +534,27 @@ export default function App() {
     if (ok) showToast(`Connected to ESP32 Wi-Fi (${url})`);
   }, [showToast]);
 
+  /** Drops mission state on the way out, including mission 9's hidden fault. */
+  const leaveMission = useCallback(() => {
+    if (telemetryRef.current.injectedMissionFault) {
+      engineRef.current?.clearFaults();
+    }
+    telemetryRef.current = createMissionTelemetry(null);
+    missionPassedRef.current = false;
+    setActiveMissionId(null);
+  }, []);
+
+  const handleMissionHintUsed = useCallback(() => {
+    telemetryRef.current.hintUsed = true;
+  }, []);
+
   const handleDiagnoseMissionFault = useCallback(
     (guessId: FaultId) => {
       audioRef.current?.playUiClick();
-      const target = telemetryRef.current.injectedMissionFault;
-      if (!target) return;
-      if (guessId === target) {
-        telemetryRef.current.diagnosedMissionFaultCorrectly = true;
+      const result = diagnoseFault(telemetryRef.current, guessId);
+      if (result === 'not-inspected') {
+        showToast(t.inspectFirst);
+      } else if (result === 'correct') {
         engineRef.current?.clearFaults();
         const snap = engineRef.current!.getSnapshot();
         threeRef.current?.applySnapshot(snap);
@@ -559,7 +564,7 @@ export default function App() {
         showToast(`Not ${guessId} — inspect Timing Scope & 3D behavior again!`);
       }
     },
-    [showToast]
+    [showToast, t]
   );
 
   const handleResetAll = useCallback(() => {
@@ -570,9 +575,13 @@ export default function App() {
     engine.resetMemory();
     threeRef.current?.resetSimulationState();
     scopeSamplesRef.current = [];
-    telemetryRef.current = { ...INITIAL_TELEMETRY };
+    telemetryRef.current = restartMissionAttempt(telemetryRef.current);
+    if (telemetryRef.current.injectedMissionFault) {
+      engine.setActiveFaults([telemetryRef.current.injectedMissionFault]);
+    }
     missionPassedRef.current = false;
     const snap = engine.getSnapshot();
+    prevSnapRef.current = snap;
     threeRef.current?.applySnapshot(snap);
     setSnapshot(snap);
   }, []);
@@ -605,8 +614,9 @@ export default function App() {
     const order: ForceMode[] = ['AUTO', 'FORCE_ON', 'FORCE_OFF'];
     const next = order[(order.indexOf(current) + 1) % order.length];
     engine.setForceMode(index, next);
+    if (telemetryRef.current.missionId !== FAULT_MISSION_ID) startNewAttempt();
     setSnapshot(engine.getSnapshot());
-  }, []);
+  }, [startNewAttempt]);
 
   const handleToggleFault = useCallback((id: FaultId) => {
     audioRef.current?.playUiClick();
@@ -620,18 +630,19 @@ export default function App() {
   const handleInjectMysteryFault = useCallback(() => {
     audioRef.current?.playUiClick();
     const engine = engineRef.current!;
-    const pick = FAULT_DEFINITIONS[Math.floor(Math.random() * FAULT_DEFINITIONS.length)];
-    engine.setActiveFaults([pick.id]);
+    engine.setActiveFaults([pickMysteryFault(sceneId)]);
+    setMysteryFaultActive(true);
     const snap = engine.getSnapshot();
     threeRef.current?.applySnapshot(snap);
     setSnapshot(snap);
-    showToast(`Injected fault: ${pick.device} (${pick.title})`);
-  }, [showToast]);
+    showToast(t.mysteryInjected);
+  }, [sceneId, showToast, t]);
 
   const handleClearFaults = useCallback(() => {
     audioRef.current?.playUiClick();
     const engine = engineRef.current!;
     engine.clearFaults();
+    setMysteryFaultActive(false);
     const snap = engine.getSnapshot();
     threeRef.current?.applySnapshot(snap);
     setSnapshot(snap);
@@ -695,12 +706,12 @@ export default function App() {
       commitRungsWithHistory(cloned, true);
       setSceneId(payload.sceneId);
       setActivePresetId(null);
-      setActiveMissionId(null);
+      leaveMission();
       threeRef.current?.loadScene(payload.sceneId);
       setSnapshot(engine.getSnapshot());
       showToast(`Imported project (${FACTORY_SCENE_DESCRIPTORS[payload.sceneId].shortName})`);
     },
-    [commitRungsWithHistory, showToast]
+    [commitRungsWithHistory, leaveMission, showToast]
   );
 
   const handleSelectScene = useCallback(
@@ -710,13 +721,13 @@ export default function App() {
       engine.setRunning(false);
       engine.resetMemory();
       setSceneId(id);
-      setActiveMissionId(null);
+      leaveMission();
       setActivePresetId(null);
       scopeSamplesRef.current = [];
       threeRef.current?.loadScene(id);
       setSnapshot(engine.getSnapshot());
     },
-    []
+    [leaveMission]
   );
 
   const handleSelectDemo = useCallback(
@@ -732,12 +743,12 @@ export default function App() {
       commitRungsWithHistory(clonedRungs, true);
       setSceneId(demo.sceneId);
       setActivePresetId(demo.id);
-      setActiveMissionId(null);
+      leaveMission();
       scopeSamplesRef.current = [];
       threeRef.current?.loadScene(demo.sceneId);
       setSnapshot(engine.getSnapshot());
     },
-    [commitRungsWithHistory]
+    [commitRungsWithHistory, leaveMission]
   );
 
   const handleSelectMission = useCallback(
@@ -752,17 +763,12 @@ export default function App() {
       setSceneId(mission.sceneId);
       setActiveMissionId(mission.id);
       setActivePresetId(null);
-      telemetryRef.current = { ...INITIAL_TELEMETRY };
+      telemetryRef.current = createMissionTelemetry(mission.id);
+      setMysteryFaultActive(false);
       missionPassedRef.current = false;
       scopeSamplesRef.current = [];
-      if (mission.id === 'mission-9') {
-        const pool: FaultId[] = ['I0_2_OPEN', 'I0_2_SHORT', 'I0_1_WELDED', 'Q0_2_JAM'];
-        const pick = pool[Math.floor(Math.random() * pool.length)];
-        telemetryRef.current.injectedMissionFault = pick;
-        engine.setActiveFaults([pick]);
-      } else {
-        engine.clearFaults();
-      }
+      const hiddenFault = telemetryRef.current.injectedMissionFault;
+      engine.setActiveFaults(hiddenFault ? [hiddenFault] : []);
       threeRef.current?.loadScene(mission.sceneId);
       setSnapshot(engine.getSnapshot());
     },
@@ -894,6 +900,9 @@ export default function App() {
       <FaultLabDrawer
         open={faultLabOpen}
         activeFaults={snapshot.activeFaults}
+        concealed={mysteryFaultActive || activeMissionId === FAULT_MISSION_ID}
+        locked={activeMissionId === FAULT_MISSION_ID}
+        onReveal={() => setMysteryFaultActive(false)}
         t={t}
         onToggleFault={handleToggleFault}
         onInjectMystery={handleInjectMysteryFault}
@@ -1183,14 +1192,17 @@ export default function App() {
         >
           {activeMission && missionEval && (
             <MissionBanner
+              key={activeMission.id}
               mission={activeMission}
               statusText={missionEval.statusText}
               passed={missionEval.passed}
               stars={missionEval.stars}
               t={t}
               onDiagnoseFault={handleDiagnoseMissionFault}
+              onHintUsed={handleMissionHintUsed}
               onExitMission={() => {
-                setActiveMissionId(null);
+                leaveMission();
+                setSnapshot(engineRef.current!.getSnapshot());
               }}
             />
           )}

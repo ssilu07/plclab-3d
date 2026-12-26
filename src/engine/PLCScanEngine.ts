@@ -228,6 +228,8 @@ export interface PLCSnapshot {
   activeContacts: Set<string>;
   scanCount: number;
   scanTimeMs: number;
+  /** PLC time covered by the last scan; timers advance by this amount. */
+  scanDeltaMs: number;
   configuredScanRateMs: number;
 }
 
@@ -299,6 +301,7 @@ export class PLCScanEngine {
   private activeContacts: Set<string> = new Set();
   private scanCount = 0;
   private scanTimeMs = 0;
+  private scanDeltaMs = 0;
   private configuredScanRateMs = 25; // 40 Hz deterministic industrial scan
   private rungs: LadderRung[] = [];
   private lastTickPerf = 0;
@@ -403,10 +406,17 @@ export class PLCScanEngine {
   }
 
   public resetMemory(): void {
-    this.outputs.fill(false);
-    this.memory.fill(false);
+    this.clearProgramState();
     this.manualInputs.fill(false);
     this.forceModes.fill('AUTO');
+    this.scanCount = 0;
+    this.refreshInputImage();
+  }
+
+  /** Cold start: clears everything the program wrote, but not switches or forces. */
+  public clearProgramState(): void {
+    this.outputs.fill(false);
+    this.memory.fill(false);
     this.analogOutputs.fill(0);
     this.dataRegisters.fill(0);
     this.pidStates.clear();
@@ -415,8 +425,6 @@ export class PLCScanEngine {
     this.prevEdgeValues.clear();
     this.energizedIds.clear();
     this.activeContacts.clear();
-    this.scanCount = 0;
-    this.refreshInputImage();
   }
 
   private refreshInputImage(): void {
@@ -967,6 +975,7 @@ export class PLCScanEngine {
     this.energizedIds = nextEnergized;
     this.activeContacts = nextActive;
     this.scanCount += 1;
+    this.scanDeltaMs = deltaMs;
     this.scanTimeMs = Math.max(0.1, Number((performance.now() - startPerf).toFixed(2)));
 
     return this.getSnapshot();
@@ -1005,6 +1014,7 @@ export class PLCScanEngine {
       activeContacts: new Set(this.activeContacts),
       scanCount: this.scanCount,
       scanTimeMs: this.scanTimeMs,
+      scanDeltaMs: this.scanDeltaMs,
       configuredScanRateMs: this.configuredScanRateMs,
     };
   }

@@ -1,4 +1,4 @@
-import type { LadderRung, PLCSnapshot } from '../engine/PLCScanEngine';
+import type { LadderRung } from '../engine/PLCScanEngine';
 import type { FactorySceneId } from '../three/FactoryScenes3D';
 
 export interface PLCProjectPreset {
@@ -10,28 +10,6 @@ export interface PLCProjectPreset {
   hint?: string;
 }
 
-export interface ChallengeTelemetry {
-  sawMotorOnWithButtonReleased: boolean;
-  sawMotorStoppedByEStop: boolean;
-  sawSensorTriggeredWhileRunning: boolean;
-  sawTimerDoneStopMotor: boolean;
-  sawCounterReachedTargetAndPushed: boolean;
-  sawPumpFillOnLow: boolean;
-  sawPumpStopOnHigh: boolean;
-  sawGateOpenedToLimit: boolean;
-  sawGateCloseBlockedByPhotoEye: boolean;
-  metalCratesSorted: number;
-  cardboardCratesPassed: number;
-  cardboardCratesWronglyPushed: number;
-  elapsedRunSeconds: number;
-  pidStableSeconds: number;
-  sawTrafficNsGreen: boolean;
-  sawTrafficEwGreen: boolean;
-  trafficConflictDetected: boolean;
-  injectedMissionFault: string | null;
-  diagnosedMissionFaultCorrectly: boolean;
-}
-
 export interface PLCChallengeMission {
   id: string;
   number: number;
@@ -40,34 +18,9 @@ export interface PLCChallengeMission {
   goal: string;
   hint: string;
   starterRungs: LadderRung[];
-  checkCompleted: (snap: PLCSnapshot, telemetry: ChallengeTelemetry, rungs: LadderRung[]) => {
-    passed: boolean;
-    stars: 1 | 2 | 3;
-    statusText: string;
-  };
+  /** Enabled rungs allowed before a star is lost (reference solution + 1). */
+  maxRungs?: number;
 }
-
-export const INITIAL_TELEMETRY: ChallengeTelemetry = {
-  sawMotorOnWithButtonReleased: false,
-  sawMotorStoppedByEStop: false,
-  sawSensorTriggeredWhileRunning: false,
-  sawTimerDoneStopMotor: false,
-  sawCounterReachedTargetAndPushed: false,
-  sawPumpFillOnLow: false,
-  sawPumpStopOnHigh: false,
-  sawGateOpenedToLimit: false,
-  sawGateCloseBlockedByPhotoEye: false,
-  metalCratesSorted: 0,
-  cardboardCratesPassed: 0,
-  cardboardCratesWronglyPushed: 0,
-  elapsedRunSeconds: 0,
-  pidStableSeconds: 0,
-  sawTrafficNsGreen: false,
-  sawTrafficEwGreen: false,
-  trafficConflictDetected: false,
-  injectedMissionFault: null,
-  diagnosedMissionFaultCorrectly: false,
-};
 
 export const DEMO_PROJECTS: PLCProjectPreset[] = [
   {
@@ -471,6 +424,7 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
   {
     id: 'mission-1',
     number: 1,
+    maxRungs: 2,
     title: 'Seal-In Motor Starter',
     sceneId: 'conveyor',
     goal: 'Wire a self-holding latch so tapping Start (I0.0) keeps Conveyor Forward (Q0.0) running after release, and tapping Stop (I0.1) turns it OFF.',
@@ -483,27 +437,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
         outputs: [{ id: 'm1-o1', type: 'OTE', target: 'Q0.0' }],
       },
     ],
-    checkCompleted: (snap, tel) => {
-      const hasStopContact = tel.sawMotorStoppedByEStop;
-      const latched = tel.sawMotorOnWithButtonReleased;
-      if (latched && hasStopContact) {
-        return { passed: true, stars: 3, statusText: 'Latch verified & E-Stop verified!' };
-      }
-      if (latched) {
-        return { passed: false, stars: 2, statusText: 'Latch works! Now press I0.1 (Stop) to verify shutdown.' };
-      }
-      return {
-        passed: false,
-        stars: 1,
-        statusText: snap.outputs[0]
-          ? 'Motor is ON — release I0.0 to test seal-in!'
-          : 'Press RUN, build the seal-in branch, and tap I0.0.',
-      };
-    },
   },
   {
     id: 'mission-2',
     number: 2,
+    maxRungs: 4,
     title: '3-Second Sensor Delay Stop',
     sceneId: 'conveyor',
     goal: 'Run the conveyor (Q0.0) with I0.0, and automatically stop it 3.0 seconds (TON 3000ms) after a box hits IR Sensor (I0.2)!',
@@ -532,26 +470,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
         outputs: [{ id: 'm2-o2', type: 'TON', target: 'T0', preset: 3000 }],
       },
     ],
-    checkCompleted: (_snap, tel, rungs) => {
-      const has3sTimer = rungs.some((r) =>
-        r.outputs.some((o) => o.type === 'TON' && (o.preset ?? 0) >= 2500)
-      );
-      if (tel.sawSensorTriggeredWhileRunning && tel.sawTimerDoneStopMotor && has3sTimer) {
-        return { passed: true, stars: 3, statusText: '3s delay stop achieved cleanly!' };
-      }
-      if (tel.sawSensorTriggeredWhileRunning) {
-        return { passed: false, stars: 2, statusText: 'Box detected! Waiting for 3s timer to stop Q0.0.' };
-      }
-      return {
-        passed: false,
-        stars: 1,
-        statusText: 'Start conveyor (I0.0) and let a box trigger I0.2.',
-      };
-    },
   },
   {
     id: 'mission-3',
     number: 3,
+    maxRungs: 4,
     title: 'Batch Box Diverter (Count = 3)',
     sceneId: 'conveyor',
     goal: 'Count 3 boxes passing IR Sensor (I0.2) using CTU (PV=3), then extend the Pneumatic Pusher (Q0.2)!',
@@ -580,20 +503,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
         outputs: [{ id: 'm3-o2', type: 'CTU', target: 'C0', preset: 3 }],
       },
     ],
-    checkCompleted: (snap, tel) => {
-      if (tel.sawCounterReachedTargetAndPushed) {
-        return { passed: true, stars: 3, statusText: '3 boxes counted & diverter fired!' };
-      }
-      return {
-        passed: false,
-        stars: 1,
-        statusText: `Count: ${snap.counters.C0.cv} / ${snap.counters.C0.pv}. Fire Q0.2 when C0.DN is true.`,
-      };
-    },
   },
   {
     id: 'mission-4',
     number: 4,
+    maxRungs: 4,
     title: 'Tank Hysteresis Level Control',
     sceneId: 'tank',
     goal: 'Automatically turn Inlet Pump (Q0.0) ON when level drops below Low Float (I0.2=false) and stop it at High Float (I0.3=true).',
@@ -612,27 +526,15 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
         outputs: [{ id: 'm4-o2', type: 'SET', target: 'Q0.0' }],
       },
     ],
-    checkCompleted: (_snap, tel) => {
-      if (tel.sawPumpFillOnLow && tel.sawPumpStopOnHigh) {
-        return { passed: true, stars: 3, statusText: 'Tank auto-fill & high-stop verified!' };
-      }
-      if (tel.sawPumpFillOnLow) {
-        return { passed: false, stars: 2, statusText: 'Pump filling! Waiting for High Float (I0.3) to stop pump.' };
-      }
-      return {
-        passed: false,
-        stars: 1,
-        statusText: 'Drain below Low Float (I0.2) with I0.1, then let tank fill to High Float (I0.3).',
-      };
-    },
   },
   {
     id: 'mission-5',
     number: 5,
+    maxRungs: 3,
     title: 'Safe Interlocked Factory Gate',
     sceneId: 'gate',
     goal: 'Open gate (Q0.0) to Opened Limit (I0.2), and close gate (Q0.1) while blocking Q0.1 if Safety Photo-Eye (I0.4) detects an obstacle.',
-    hint: 'Include NC(I0.4) in series on the Close Motor (Q0.1) rung, then click the orange 3D crate while closing!',
+    hint: 'Latch the Close Motor (Q0.1) from I0.1 with NC(I0.3) and NC(I0.4) in series, then click the orange 3D crate while closing!',
     starterRungs: [
       {
         id: 'm5-r1',
@@ -651,23 +553,11 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
         outputs: [{ id: 'm5-o1', type: 'OTE', target: 'Q0.0' }],
       },
     ],
-    checkCompleted: (_snap, tel) => {
-      if (tel.sawGateOpenedToLimit && tel.sawGateCloseBlockedByPhotoEye) {
-        return { passed: true, stars: 3, statusText: 'Gate limits & Photo-Eye safety verified!' };
-      }
-      if (tel.sawGateOpenedToLimit) {
-        return { passed: false, stars: 2, statusText: 'Gate opened! Now close (I0.1) and block Photo-Eye (I0.4).' };
-      }
-      return {
-        passed: false,
-        stars: 1,
-        statusText: 'Open gate to I0.2, then test Photo-Eye safety interlock while closing.',
-      };
-    },
   },
   {
     id: 'mission-6',
     number: 6,
+    maxRungs: 5,
     title: 'Sort Only Metal Crates',
     sceneId: 'conveyor',
     goal: 'Use Inductive Metal Sensor (I0.4) and IR Sensor (I0.2) so Pusher (Q0.2) diverts ONLY metallic crates (>=2) while cardboard boxes pass straight through (>=2)!',
@@ -696,43 +586,19 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
         outputs: [{ id: 'm6-o2', type: 'SET', target: 'M0.0' }],
       },
     ],
-    checkCompleted: (_snap, tel) => {
-      if (
-        tel.metalCratesSorted >= 2 &&
-        tel.cardboardCratesPassed >= 2 &&
-        tel.cardboardCratesWronglyPushed === 0
-      ) {
-        return {
-          passed: true,
-          stars: 3,
-          statusText: `Perfect sort! Metal: ${tel.metalCratesSorted} pushed, Cardboard: ${tel.cardboardCratesPassed} passed.`,
-        };
-      }
-      if (tel.cardboardCratesWronglyPushed > 0) {
-        return {
-          passed: false,
-          stars: 1,
-          statusText: `Cardboard pushed (${tel.cardboardCratesWronglyPushed})! Only fire Q0.2 when M0.0 (I0.4) is latched.`,
-        };
-      }
-      return {
-        passed: false,
-        stars: 2,
-        statusText: `Metal sorted: ${tel.metalCratesSorted}/2 • Cardboard passed: ${tel.cardboardCratesPassed}/2`,
-      };
-    },
   },
   {
     id: 'mission-7',
     number: 7,
+    maxRungs: 3,
     title: 'PID Tank Level Hold (65%)',
     sceneId: 'tank',
     goal: 'Use SCALE (IW0 → D0) and PID (SP=65, PV=D0 → QW0) to hold the Tank Level stably at 65% ± 4% for 6 seconds.',
-    hint: 'Add an unconditional SCALE rung mapping IW0 [0..1000] to D0 [0..100], and a PID rung with SP=65, PV=D0, Kp=3.6, Ki=0.55, Kd=0.3 targeting QW0.',
+    hint: 'SCALE already maps IW0 [0..1000] to D0 [0..100]. Add an unconditional PID rung with SP=65, PV=D0, Kp=3.6, Ki=0.55, Kd=0.3 targeting QW0.',
     starterRungs: [
       {
         id: 'm7-r1',
-        comment: 'Scale raw IW0 (0..1000) into D0 (0..100%)',
+        comment: 'Level IW0 scaled into D0 (0..100%). Next: add a PID rung driving QW0',
         inputChain: [],
         outputs: [
           {
@@ -747,58 +613,16 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
           },
         ],
       },
-      {
-        id: 'm7-r2',
-        comment: 'Add PID block targeting QW0 with SP=65 & PV=D0',
-        inputChain: [],
-        outputs: [
-          {
-            id: 'm7-o2',
-            type: 'PID',
-            target: 'QW0',
-            srcA: 'D0',
-            pidSp: 65,
-            pidKp: 3.0,
-            pidKi: 0.4,
-            pidKd: 0.2,
-            pidOutMin: 0,
-            pidOutMax: 100,
-          },
-        ],
-      },
     ],
-    checkCompleted: (snap, tel, rungs) => {
-      const hasScale = rungs.some((r) => !r.disabled && r.outputs.some((o) => o.type === 'SCALE'));
-      const hasPid = rungs.some((r) => !r.disabled && r.outputs.some((o) => o.type === 'PID' && o.target === 'QW0'));
-      const levelPct = (snap.analogInputs[0] ?? 0) / 10;
-      if (hasScale && hasPid && tel.pidStableSeconds >= 6) {
-        return {
-          passed: true,
-          stars: 3,
-          statusText: `PID locked at ${levelPct.toFixed(1)}% for ${tel.pidStableSeconds.toFixed(1)}s!`,
-        };
-      }
-      if (!hasScale || !hasPid) {
-        return {
-          passed: false,
-          stars: 1,
-          statusText: 'Add enabled SCALE (→D0) and PID (→QW0) blocks, then press RUN.',
-        };
-      }
-      return {
-        passed: false,
-        stars: tel.pidStableSeconds >= 2 ? 2 : 1,
-        statusText: `Level: ${levelPct.toFixed(1)}% (target 61–69%) • Stable: ${tel.pidStableSeconds.toFixed(1)}s / 6.0s`,
-      };
-    },
   },
   {
     id: 'mission-8',
     number: 8,
+    maxRungs: 11,
     title: 'Smart Traffic Light Sequencer',
     sceneId: 'traffic',
-    goal: 'Cycle NS Green (Q0.2) and EW Green (Q0.5) safely using cascading TON timers with ZERO simultaneous NS+EW Green conflict.',
-    hint: 'Use TON T0..T3 in sequence so Q0.2 (NS Green) runs while T0 is timing, and Q0.5 (EW Green) runs only after T1.DN and before T2.DN.',
+    goal: 'Run a full safe cycle with cascading TON timers: N/S green → N/S yellow → E/W green → E/W yellow → repeat, with the other road always red.',
+    hint: 'The N/S half is done. Add T1.DN → TON T2 (4000ms), T2.DN → TON T3 (1500ms), then Q0.5 (E/W Green) = T1.DN AND NOT T2.DN, and Q0.4 (E/W Yellow) = T2.DN AND NOT T3.DN.',
     starterRungs: [
       {
         id: 'm8-r1',
@@ -808,21 +632,9 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
       },
       {
         id: 'm8-r2',
-        comment: 'Phase 2 Timer: N/S Yellow (1.5s)',
+        comment: 'Phase 2 Timer: N/S Yellow (1.5s). Next: add E/W timers T2 & T3',
         inputChain: [{ kind: 'element', id: 'm8-e2', type: 'NO', tag: 'T0.DN' }],
         outputs: [{ id: 'm8-o2', type: 'TON', target: 'T1', preset: 1500 }],
-      },
-      {
-        id: 'm8-r3',
-        comment: 'Phase 3 Timer: E/W Green (4.0s)',
-        inputChain: [{ kind: 'element', id: 'm8-e3', type: 'NO', tag: 'T1.DN' }],
-        outputs: [{ id: 'm8-o3', type: 'TON', target: 'T2', preset: 4000 }],
-      },
-      {
-        id: 'm8-r4',
-        comment: 'Phase 4 Timer: E/W Yellow (1.5s)',
-        inputChain: [{ kind: 'element', id: 'm8-e4', type: 'NO', tag: 'T2.DN' }],
-        outputs: [{ id: 'm8-o4', type: 'TON', target: 'T3', preset: 1500 }],
       },
       {
         id: 'm8-r5',
@@ -832,39 +644,26 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
       },
       {
         id: 'm8-r6',
-        comment: 'E/W Green (Q0.5)',
+        comment: 'N/S Yellow (Q0.1)',
         inputChain: [
-          { kind: 'element', id: 'm8-e6', type: 'NO', tag: 'T1.DN' },
-          { kind: 'element', id: 'm8-e7', type: 'NC', tag: 'T2.DN' },
+          { kind: 'element', id: 'm8-e6', type: 'NO', tag: 'T0.DN' },
+          { kind: 'element', id: 'm8-e7', type: 'NC', tag: 'T1.DN' },
         ],
-        outputs: [{ id: 'm8-o6', type: 'OTE', target: 'Q0.5' }],
+        outputs: [{ id: 'm8-o6', type: 'OTE', target: 'Q0.1' }],
+      },
+      {
+        id: 'm8-r7',
+        comment: 'N/S Red (Q0.0)',
+        inputChain: [{ kind: 'element', id: 'm8-e8', type: 'NO', tag: 'T1.DN' }],
+        outputs: [{ id: 'm8-o7', type: 'OTE', target: 'Q0.0' }],
+      },
+      {
+        id: 'm8-r8',
+        comment: 'E/W Red (Q0.3). Next: add E/W Green (Q0.5) and E/W Yellow (Q0.4)',
+        inputChain: [{ kind: 'element', id: 'm8-e9', type: 'NC', tag: 'T1.DN' }],
+        outputs: [{ id: 'm8-o8', type: 'OTE', target: 'Q0.3' }],
       },
     ],
-    checkCompleted: (_snap, tel, rungs) => {
-      if (tel.trafficConflictDetected) {
-        return {
-          passed: false,
-          stars: 1,
-          statusText: 'CONFLICT! NS Green (Q0.2) & EW Green (Q0.5) were ON together!',
-        };
-      }
-      const timerCount = rungs.reduce(
-        (acc, r) => acc + (r.disabled ? 0 : r.outputs.filter((o) => o.type === 'TON' || o.type === 'TOF' || o.type === 'TP').length),
-        0
-      );
-      if (tel.sawTrafficNsGreen && tel.sawTrafficEwGreen && timerCount >= 2) {
-        return {
-          passed: true,
-          stars: 3,
-          statusText: 'Safe NS & EW green phases verified with zero conflicts!',
-        };
-      }
-      return {
-        passed: false,
-        stars: tel.sawTrafficNsGreen || tel.sawTrafficEwGreen ? 2 : 1,
-        statusText: `NS Green: ${tel.sawTrafficNsGreen ? 'OK' : 'Wait'} • EW Green: ${tel.sawTrafficEwGreen ? 'OK' : 'Wait'} • Conflicts: 0`,
-      };
-    },
   },
   {
     id: 'mission-9',
@@ -897,22 +696,6 @@ export const CHALLENGE_MISSIONS: PLCChallengeMission[] = [
         outputs: [{ id: 'm9-o2', type: 'OTE', target: 'Q0.2' }],
       },
     ],
-    checkCompleted: (_snap, tel) => {
-      if (tel.diagnosedMissionFaultCorrectly) {
-        return {
-          passed: true,
-          stars: 3,
-          statusText: 'Fault accurately diagnosed and cleared!',
-        };
-      }
-      return {
-        passed: false,
-        stars: 1,
-        statusText: tel.injectedMissionFault
-          ? 'Hidden fault active! Inspect Timing Scope & Force Debug, then choose the fault.'
-          : 'Press RUN to begin inspecting live signals.',
-      };
-    },
   },
 ];
 

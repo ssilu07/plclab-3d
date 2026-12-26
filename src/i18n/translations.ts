@@ -31,6 +31,11 @@ export interface Translations {
   faultLabTitle: string;
   randomFault: string;
   clearAll: string;
+  reveal: string;
+  mysteryInjected: string;
+  hiddenFaultNote: string;
+  inspectFirst: string;
+  starRules: (maxRungs?: number) => string;
   hint: string;
   exit: string;
   passed: string;
@@ -83,6 +88,14 @@ const en: Translations = {
   faultLabTitle: 'Industrial Fault Injection & Troubleshooting Lab',
   randomFault: 'Random Fault',
   clearAll: 'Clear All',
+  reveal: 'Reveal',
+  mysteryInjected: 'Hidden fault injected. Find it from the 3D view, Timing Scope & I/O Watch!',
+  hiddenFaultNote: 'A hidden fault is active. Compare the 3D view with the live I/O signals to find it.',
+  inspectFirst: 'Press RUN and inspect the live signals for a few seconds first.',
+  starRules: (maxRungs) =>
+    maxRungs === undefined
+      ? '3★ = no hint; each wrong diagnosis costs a star'
+      : `3★ = no hint and at most ${maxRungs} active rungs`,
   hint: 'Hint',
   exit: 'Exit',
   passed: 'PASSED',
@@ -149,6 +162,14 @@ const hi: Translations = {
   faultLabTitle: 'औद्योगिक फ़ॉल्ट इंजेक्शन व ट्रबलशूटिंग लैब',
   randomFault: 'रैंडम फ़ॉल्ट',
   clearAll: 'सभी हटाएँ',
+  reveal: 'जवाब दिखाएँ',
+  mysteryInjected: 'छिपा हुआ फ़ॉल्ट डाला गया। 3D व्यू, टाइमिंग स्कोप और I/O वॉच से उसे खोजें!',
+  hiddenFaultNote: 'एक छिपा हुआ फ़ॉल्ट सक्रिय है। उसे खोजने के लिए 3D व्यू की तुलना लाइव I/O सिग्नल से करें।',
+  inspectFirst: 'पहले RUN दबाएँ और कुछ सेकंड लाइव सिग्नल जाँचें।',
+  starRules: (maxRungs) =>
+    maxRungs === undefined
+      ? '3★ = बिना संकेत; हर गलत पहचान पर एक स्टार कम'
+      : `3★ = बिना संकेत और अधिकतम ${maxRungs} सक्रिय रंग`,
   hint: 'संकेत',
   exit: 'बाहर निकलें',
   passed: 'सफल',

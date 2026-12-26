@@ -41,6 +41,9 @@ src/
 ├── engine/
 │   ├── PLCScanEngine.ts              # Deterministic scan engine & stepOnce()
 │   ├── ladderDiagnostics.ts          # Double-coil detection & tag cross-reference
+│   ├── missionProgress.ts            # Mission attempts, 1-3 star grading & hidden faults
+│   ├── missionRules.ts               # Behaviour-based pass rule for each mission
+│   ├── crateSequence.ts              # Unpredictable metal/cardboard crate order
 │   ├── ArduinoCodeExporter.ts        # Ladder -> Arduino C++ (.ino)
 │   ├── StructuredTextExporter.ts     # Ladder -> IEC 61131-3 ST (.st)
 │   ├── ProjectShare.ts               # #p= URL hash & JSON import/export

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { createCrateSequence } from '../engine/crateSequence';
 import type { FaultId, PLCSnapshot } from '../engine/PLCScanEngine';
 import type { PLCAudioSynth } from '../engine/PLCAudioSynth';
 
@@ -439,7 +440,7 @@ export class FactoryScenes3D {
   private conveyorRollers: THREE.Mesh[] = [];
   private conveyorBoxes: BoxEntity[] = [];
   private boxSpawnTimer = 0;
-  private spawnMetalNext = true;
+  private nextCrateIsMetal = createCrateSequence();
   private sensorBeamMesh: THREE.Mesh | null = null;
   private sensorLedMesh: THREE.Mesh | null = null;
   private metalCoilMat: THREE.MeshStandardMaterial | null = null;
@@ -964,13 +965,21 @@ export class FactoryScenes3D {
     this.gateObstacleBlocking = false;
     this.pusherExt = 0;
     this.toggleStates = {};
+    this.resetSortStats();
+    this.loadScene(this.activeSceneId);
+  }
+
+  /** Restarts sort counting; crates already at the sensors are left out of the score. */
+  public resetSortStats(): void {
     this.sortStats = {
       metalPushed: 0,
       cardboardPushed: 0,
       metalPassed: 0,
       cardboardPassed: 0,
     };
-    this.loadScene(this.activeSceneId);
+    for (const box of this.conveyorBoxes) {
+      if (box.x > -0.9) box.outcomeRecorded = true;
+    }
   }
 
   public syncToggleVisual(inputIndex: number, active: boolean): void {
@@ -1391,15 +1400,14 @@ export class FactoryScenes3D {
       { id: 'c-q02', address: 'Q0.2', label: 'Pusher', kind: 'output', worldPos: new THREE.Vector3(0.55, 1.55, -1.15) },
     ];
 
-    // Spawn alternating Metal & Cardboard boxes so both types appear immediately
-    this.spawnMetalNext = true;
+    this.resetSortStats();
+    this.nextCrateIsMetal = createCrateSequence();
     this.spawnConveyorBox(-2.6);
     this.spawnConveyorBox(-1.1);
   }
 
   private spawnConveyorBox(xPos: number): void {
-    const isMetal = this.spawnMetalNext;
-    this.spawnMetalNext = !this.spawnMetalNext;
+    const isMetal = this.nextCrateIsMetal();
 
     const grp = new THREE.Group();
     if (isMetal) {

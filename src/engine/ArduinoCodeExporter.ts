@@ -33,6 +33,66 @@ const DEFAULT_PIN_MAP: ArduinoPinMap = {
   },
 };
 
+/** PWM-capable Uno pins for QW0/QW1, least commonly used digital I/O first. */
+const PWM_PIN_POOL = [9, 6, 5, 3, 11, 10];
+/** Analog-capable Uno pins for IW0..IW3. A4/A5 are never claimed by digital I/O. */
+const ANALOG_IN_PIN_POOL = [18, 19, 17, 16, 15, 14];
+
+interface PinPlan {
+  /** Digital addresses whose default pin was handed to an analog channel. */
+  displaced: Map<string, string>;
+  analogIn: Map<string, number>;
+  analogOut: Map<string, number>;
+  /** Analog addresses the program uses but the board has no free pin for. */
+  unassigned: string[];
+}
+
+function planPins(usedTags: Set<string>): PinPlan {
+  const ownerByPin = new Map<number, string>();
+  for (const table of [DEFAULT_PIN_MAP.inputs, DEFAULT_PIN_MAP.outputs]) {
+    for (const [addr, { pin }] of Object.entries(table)) ownerByPin.set(pin, addr);
+  }
+  const plan: PinPlan = {
+    displaced: new Map(),
+    analogIn: new Map(),
+    analogOut: new Map(),
+    unassigned: [],
+  };
+  const taken = new Set<number>();
+
+  const assign = (addrs: string[], pool: number[], into: Map<string, number>) => {
+    for (const addr of addrs) {
+      if (!usedTags.has(addr)) continue;
+      const pin = pool.find((p) => {
+        const owner = ownerByPin.get(p);
+        return !taken.has(p) && (owner === undefined || !usedTags.has(owner));
+      });
+      if (pin === undefined) {
+        plan.unassigned.push(addr);
+        continue;
+      }
+      taken.add(pin);
+      into.set(addr, pin);
+      const owner = ownerByPin.get(pin);
+      if (owner) plan.displaced.set(owner, addr);
+    }
+  };
+  assign(['QW0', 'QW1'], PWM_PIN_POOL, plan.analogOut);
+  assign(['IW0', 'IW1', 'IW2', 'IW3'], ANALOG_IN_PIN_POOL, plan.analogIn);
+  return plan;
+}
+
+function pinName(pin: number): string {
+  return pin >= 14 ? `A${pin - 14}` : String(pin);
+}
+
+/** C++ float literal: 3 -> 3.0f, 0.5 -> 0.5f (never the invalid 3f or 0.5.0f). */
+function floatLit(value: number): string {
+  if (!Number.isFinite(value)) return '0.0f';
+  const text = String(value);
+  return `${/[.e]/.test(text) ? text : `${text}.0`}f`;
+}
+
 function sanitizeVar(addr: string): string {
   return addr.replace('.', '_');
 }
@@ -57,7 +117,12 @@ function numericExpr(expr: string | number | undefined, fallback = '0'): string 
   return trimmed;
 }
 
-function compileCondition(el: ConditionElement, edgeIndexRef: { n: number }): string {
+/**
+ * Edge contacts are evaluated into locals ahead of the rung (via edgeLines) so
+ * C++ && / || short-circuiting cannot skip updating their previous-state bit.
+ * The simulator updates that bit on every scan, whatever the rung power.
+ */
+function compileCondition(el: ConditionElement, edgeIndexRef: { n: number }, edgeLines: string[]): string {
   if (el.type === 'CMP') {
     const left = numericExpr(el.cmpLeft, 'C0_CV');
     const op = el.cmpOp ?? '>=';
@@ -69,22 +134,24 @@ function compileCondition(el: ConditionElement, edgeIndexRef: { n: number }): st
   if (el.type === 'NC') return `(!${v})`;
   if (el.type === 'P_TRIG') {
     const idx = edgeIndexRef.n++;
-    return `risingEdge(${v}, prevEdge[${idx}])`;
+    edgeLines.push(`  bool edge_${idx} = risingEdge(${v}, prevEdge[${idx}]);`);
+    return `edge_${idx}`;
   }
   if (el.type === 'N_TRIG') {
     const idx = edgeIndexRef.n++;
-    return `fallingEdge(${v}, prevEdge[${idx}])`;
+    edgeLines.push(`  bool edge_${idx} = fallingEdge(${v}, prevEdge[${idx}]);`);
+    return `edge_${idx}`;
   }
   return 'false';
 }
 
-function compileChain(nodes: LadderNode[], edgeIndexRef: { n: number }): string {
+function compileChain(nodes: LadderNode[], edgeIndexRef: { n: number }, edgeLines: string[]): string {
   if (nodes.length === 0) return 'true';
   const parts = nodes.map((node) => {
     if (node.kind === 'element') {
-      return compileCondition(node, edgeIndexRef);
+      return compileCondition(node, edgeIndexRef, edgeLines);
     }
-    const branchExprs = node.branches.map((leg) => compileChain(leg, edgeIndexRef));
+    const branchExprs = node.branches.map((leg) => compileChain(leg, edgeIndexRef, edgeLines));
     return `(${branchExprs.join(' || ')})`;
   });
   return parts.join(' && ');
@@ -98,8 +165,13 @@ function collectMetadata(rungs: LadderRung[]) {
   let edgeCount = 0;
   let usesFallingEdge = false;
 
-  const checkNumeric = (val?: string) => {
+  const usedTags = new Set<string>();
+
+  const checkNumeric = (raw?: string | number) => {
+    if (typeof raw !== 'string') return;
+    const val = raw.trim();
     if (!val) return;
+    usedTags.add(val);
     if (val.startsWith('IW') || val.startsWith('QW') || val.startsWith('D')) {
       usesAnalog = true;
     }
@@ -114,8 +186,10 @@ function collectMetadata(rungs: LadderRung[]) {
           usesFallingEdge = true;
         }
         if (n.type === 'CMP') {
-          checkNumeric(n.cmpLeft);
+          checkNumeric(n.cmpLeft ?? 'C0.CV');
           checkNumeric(n.cmpRightTag);
+        } else {
+          usedTags.add(n.tag);
         }
       } else {
         n.branches.forEach(walkNodes);
@@ -124,10 +198,11 @@ function collectMetadata(rungs: LadderRung[]) {
   };
 
   for (const r of rungs) {
+    if (r.disabled) continue; // bypassed rungs emit no code
     walkNodes(r.inputChain);
     for (const o of r.outputs) {
       checkNumeric(o.target);
-      checkNumeric(o.srcA);
+      checkNumeric(o.srcA ?? (o.type === 'SCALE' ? 'IW0' : undefined));
       checkNumeric(o.srcB);
       checkNumeric(o.pidSpTag);
       if (o.type === 'TON' || o.type === 'TOF' || o.type === 'TP' || o.type === 'RTO') {
@@ -147,7 +222,14 @@ function collectMetadata(rungs: LadderRung[]) {
     }
   }
 
-  return { usedTimers, usedCounters, usedPIDs, usesAnalog, edgeCount, usesFallingEdge };
+  // Timers/counters that are only read (T1.DN, C3.CV) still need a declaration
+  for (const tag of usedTags) {
+    const id = tag.split('.')[0];
+    if (/^T\d$/.test(id) && !usedTimers.has(id)) usedTimers.set(id, { type: 'TON', pt: 3000 });
+    if (/^C\d$/.test(id) && !usedCounters.has(id)) usedCounters.set(id, { pv: 3 });
+  }
+
+  return { usedTimers, usedCounters, usedPIDs, usesAnalog, edgeCount, usesFallingEdge, usedTags };
 }
 
 function emitOutputStatements(out: OutputInstruction, rungVar: string, pidIndexMap: Map<string, number>): string[] {
@@ -220,7 +302,7 @@ function emitOutputStatements(out: OutputInstruction, rungVar: string, pidIndexM
       const outMin = out.scaleOutMin ?? 0;
       const outMax = out.scaleOutMax ?? 100;
       lines.push(
-        `  if (${rungVar}) ${t} = scaleClamp((float)(${src}), ${inMin}.0f, ${inMax}.0f, ${outMin}.0f, ${outMax}.0f);`
+        `  if (${rungVar}) ${t} = scaleClamp((float)(${src}), ${floatLit(inMin)}, ${floatLit(inMax)}, ${floatLit(outMin)}, ${floatLit(outMax)});`
       );
       break;
     }
@@ -228,7 +310,7 @@ function emitOutputStatements(out: OutputInstruction, rungVar: string, pidIndexM
       const src = numericExpr(out.srcA, 'D0');
       const lo = out.limitMin ?? 0;
       const hi = out.limitMax ?? 100;
-      lines.push(`  if (${rungVar}) ${t} = constrain((float)(${src}), ${lo}.0f, ${hi}.0f);`);
+      lines.push(`  if (${rungVar}) ${t} = constrain((float)(${src}), ${floatLit(Math.min(lo, hi))}, ${floatLit(Math.max(lo, hi))});`);
       break;
     }
     case 'PID': {
@@ -241,7 +323,7 @@ function emitOutputStatements(out: OutputInstruction, rungVar: string, pidIndexM
       const oMin = out.pidOutMin ?? 0;
       const oMax = out.pidOutMax ?? 100;
       lines.push(
-        `  ${t} = updatePID(${rungVar}, pidState[${pidIdx}], (float)(${sp}), (float)(${pv}), ${kp}f, ${ki}f, ${kd}f, ${oMin}.0f, ${oMax}.0f, dt);`
+        `  ${t} = updatePID(${rungVar}, pidState[${pidIdx}], (float)(${sp}), (float)(${pv}), ${floatLit(kp)}, ${floatLit(ki)}, ${floatLit(kd)}, ${floatLit(oMin)}, ${floatLit(oMax)}, dt);`
       );
       break;
     }
@@ -254,7 +336,12 @@ export function exportLadderToArduinoCpp(
   projectName: string,
   tagLabels: Record<string, string> = {}
 ): string {
-  const { usedTimers, usedCounters, usedPIDs, usesAnalog, edgeCount, usesFallingEdge } = collectMetadata(rungs);
+  const { usedTimers, usedCounters, usedPIDs, usesAnalog, edgeCount, usesFallingEdge, usedTags } = collectMetadata(rungs);
+  const pins = planPins(usedTags);
+  const activeDigital = (prefix: 'I' | 'Q') =>
+    [0, 1, 2, 3, 4, 5, 6, 7].filter((i) => !pins.displaced.has(`${prefix}0.${i}`));
+  const activeInputs = activeDigital('I');
+  const activeOutputs = activeDigital('Q');
   const edgeIndexRef = { n: 0 };
   const pidIndexMap = new Map<string, number>();
   usedPIDs.forEach((id, i) => pidIndexMap.set(id, i));
@@ -271,15 +358,32 @@ export function exportLadderToArduinoCpp(
   lines.push(`// --- Physical I/O Pin Mapping ---`);
   for (let i = 0; i < 8; i++) {
     const addr = `I0.${i}`;
+    if (pins.displaced.has(addr)) {
+      lines.push(`// ${addr} is unused; its pin now serves ${pins.displaced.get(addr)}`);
+      continue;
+    }
     const pin = DEFAULT_PIN_MAP.inputs[addr].pin;
     const desc = tagLabels[addr] || DEFAULT_PIN_MAP.inputs[addr].label;
     lines.push(`const uint8_t PIN_I_${i} = ${pin}; // ${desc}`);
   }
   for (let i = 0; i < 8; i++) {
     const addr = `Q0.${i}`;
+    if (pins.displaced.has(addr)) {
+      lines.push(`// ${addr} is unused; its pin now serves ${pins.displaced.get(addr)}`);
+      continue;
+    }
     const pin = DEFAULT_PIN_MAP.outputs[addr].pin;
     const desc = tagLabels[addr] || DEFAULT_PIN_MAP.outputs[addr].label;
     lines.push(`const uint8_t PIN_Q_${i} = ${pin}; // ${desc}`);
+  }
+  for (const [addr, pin] of pins.analogIn) {
+    lines.push(`const uint8_t PIN_${addr} = ${pinName(pin)}; // Analog input ${addr} (0-5V)`);
+  }
+  for (const [addr, pin] of pins.analogOut) {
+    lines.push(`const uint8_t PIN_${addr} = ${pinName(pin)}; // Analog output ${addr} (PWM)`);
+  }
+  for (const addr of pins.unassigned) {
+    lines.push(`#warning "No free pin for ${addr}: free up a digital I/O or wire it manually"`);
   }
   lines.push(``);
 
@@ -399,12 +503,16 @@ export function exportLadderToArduinoCpp(
 
   lines.push(`void setup() {`);
   lines.push(`  Serial.begin(115200);`);
-  for (let i = 0; i < 8; i++) {
+  for (const i of activeInputs) {
     lines.push(`  pinMode(PIN_I_${i}, INPUT_PULLUP);`);
   }
-  for (let i = 0; i < 8; i++) {
+  for (const i of activeOutputs) {
     lines.push(`  pinMode(PIN_Q_${i}, OUTPUT);`);
     lines.push(`  digitalWrite(PIN_Q_${i}, LOW);`);
+  }
+  for (const addr of pins.analogOut.keys()) {
+    lines.push(`  pinMode(PIN_${addr}, OUTPUT);`);
+    lines.push(`  analogWrite(PIN_${addr}, 0);`);
   }
   lines.push(`  lastScanMs = millis();`);
   lines.push(`}`);
@@ -417,12 +525,11 @@ export function exportLadderToArduinoCpp(
   lines.push(`  lastScanMs = now;`);
   lines.push(``);
   lines.push(`  // 1. Input Image Scan (Active-LOW INPUT_PULLUP inverted to TRUE when pressed)`);
-  for (let i = 0; i < 8; i++) {
+  for (const i of activeInputs) {
     lines.push(`  I_${i} = (digitalRead(PIN_I_${i}) == LOW);`);
   }
-  if (usesAnalog) {
-    lines.push(`  IW0 = (analogRead(A0) / 1023.0f) * 1000.0f;`);
-    lines.push(`  IW1 = (analogRead(A1) / 1023.0f) * 1000.0f;`);
+  for (const addr of pins.analogIn.keys()) {
+    lines.push(`  ${addr} = (analogRead(PIN_${addr}) / 1023.0f) * 1000.0f;`);
   }
   lines.push(``);
   lines.push(`  // 2. Ladder Program Scan`);
@@ -435,8 +542,10 @@ export function exportLadderToArduinoCpp(
       return;
     }
     const rungVar = `rung${rungNum}_power`;
-    const expr = compileChain(rung.inputChain, edgeIndexRef);
+    const edgeLines: string[] = [];
+    const expr = compileChain(rung.inputChain, edgeIndexRef, edgeLines);
     lines.push(`  // Rung ${rungNum}${rung.comment ? `: ${rung.comment}` : ''}`);
+    lines.push(...edgeLines);
     lines.push(`  bool ${rungVar} = ${expr};`);
     for (const out of rung.outputs) {
       lines.push(...emitOutputStatements(out, rungVar, pidIndexMap));
@@ -452,8 +561,11 @@ export function exportLadderToArduinoCpp(
   lines.push(`      Q_4 = cmd[6]=='1'; Q_5 = cmd[7]=='1'; Q_6 = cmd[8]=='1'; Q_7 = cmd[9]=='1';`);
   lines.push(`    }`);
   lines.push(`  }`);
-  for (let i = 0; i < 8; i++) {
+  for (const i of activeOutputs) {
     lines.push(`  digitalWrite(PIN_Q_${i}, Q_${i} ? HIGH : LOW);`);
+  }
+  for (const addr of pins.analogOut.keys()) {
+    lines.push(`  analogWrite(PIN_${addr}, (int)(constrain(${addr}, 0.0f, 100.0f) * 2.55f + 0.5f)); // 0..100% -> 0..255`);
   }
   lines.push(`  Serial.print("I:");`);
   lines.push(`  Serial.print(I_0); Serial.print(I_1); Serial.print(I_2); Serial.print(I_3);`);
