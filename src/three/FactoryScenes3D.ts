@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createCrateSequence } from '../engine/crateSequence';
+import { bevelBox, buildStage, contactShadow, copies, createCaseFrame, createRealisticTextures, scaleUv, type RealisticTextures, type StageKind } from './realism';
 import type { FaultId, PLCSnapshot } from '../engine/PLCScanEngine';
 import type { PLCAudioSynth } from '../engine/PLCAudioSynth';
 
@@ -184,9 +185,10 @@ interface BoxEntity {
 interface TrafficCar {
   mesh: THREE.Group;
   axis: 'NS' | 'EW';
-  dir: 1 | -1;
   pos: number;
   speed: number;
+  wheels: THREE.Mesh[];
+  brakeMat: THREE.MeshStandardMaterial;
 }
 
 interface ParticleSlot {
@@ -234,10 +236,15 @@ function createBeltTexture(): THREE.CanvasTexture {
   canvas.width = 256;
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#1e293b';
+  ctx.fillStyle = '#2c2d2f';
   ctx.fillRect(0, 0, 256, 128);
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 6;
+  for (let i = 0; i < 2600; i++) {
+    const v = 30 + Math.random() * 45;
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(Math.random() * 256, Math.random() * 128, 1.5, 1.5);
+  }
+  ctx.strokeStyle = '#55575b';
+  ctx.lineWidth = 4;
   for (let x = 0; x < 256; x += 32) {
     ctx.beginPath();
     ctx.moveTo(x, 0);
@@ -246,7 +253,7 @@ function createBeltTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
   // Subtle edge grip dots
-  ctx.fillStyle = '#0f172a';
+  ctx.fillStyle = '#1b1c1e';
   for (let x = 8; x < 256; x += 16) {
     ctx.fillRect(x, 4, 4, 6);
     ctx.fillRect(x, 118, 4, 6);
@@ -257,80 +264,6 @@ function createBeltTexture(): THREE.CanvasTexture {
   tex.repeat.set(6, 1);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
-}
-
-function createConcreteTileTextures(): {
-  map: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
-  bumpMap: THREE.CanvasTexture;
-} {
-  const size = 512;
-  const albedo = document.createElement('canvas');
-  albedo.width = size;
-  albedo.height = size;
-  const aCtx = albedo.getContext('2d')!;
-
-  const rough = document.createElement('canvas');
-  rough.width = size;
-  rough.height = size;
-  const rCtx = rough.getContext('2d')!;
-
-  aCtx.fillStyle = '#11192a';
-  aCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#b4b4b4';
-  rCtx.fillRect(0, 0, size, size);
-
-  // Subtle industrial concrete speckle
-  for (let i = 0; i < 2400; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const s = 1 + Math.random() * 2;
-    const v = 16 + Math.floor(Math.random() * 22);
-    aCtx.fillStyle = `rgb(${v}, ${v + 8}, ${v + 20})`;
-    aCtx.fillRect(x, y, s, s);
-    const rv = 150 + Math.floor(Math.random() * 80);
-    rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
-    rCtx.fillRect(x, y, s, s);
-  }
-
-  // Tile seam grid (2x2 tiles per repeat)
-  aCtx.strokeStyle = '#090e1a';
-  aCtx.lineWidth = 4;
-  rCtx.strokeStyle = '#ffffff';
-  rCtx.lineWidth = 5;
-  for (const pos of [0, size / 2]) {
-    aCtx.beginPath();
-    aCtx.moveTo(pos, 0);
-    aCtx.lineTo(pos, size);
-    aCtx.moveTo(0, pos);
-    aCtx.lineTo(size, pos);
-    aCtx.stroke();
-
-    rCtx.beginPath();
-    rCtx.moveTo(pos, 0);
-    rCtx.lineTo(pos, size);
-    rCtx.moveTo(0, pos);
-    rCtx.lineTo(size, pos);
-    rCtx.stroke();
-  }
-
-  const map = new THREE.CanvasTexture(albedo);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(9, 9);
-  map.colorSpace = THREE.SRGBColorSpace;
-
-  const roughnessMap = new THREE.CanvasTexture(rough);
-  roughnessMap.wrapS = THREE.RepeatWrapping;
-  roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(9, 9);
-
-  const bumpMap = new THREE.CanvasTexture(rough);
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(9, 9);
-
-  return { map, roughnessMap, bumpMap };
 }
 
 function createBrushedMetalTexture(): THREE.CanvasTexture {
@@ -369,6 +302,10 @@ function createGlowSpriteTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Cars drive a loop of this length and wait with the bonnet behind the stop line. */
+const TRAFFIC_LOOP = 34;
+const TRAFFIC_STOP_POS = -3.0;
+
 export class FactoryScenes3D {
   private container: HTMLElement;
   private scene: THREE.Scene;
@@ -378,11 +315,10 @@ export class FactoryScenes3D {
   private audio: PLCAudioSynth;
 
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
-  private floorTextures: {
-    map: THREE.CanvasTexture;
-    roughnessMap: THREE.CanvasTexture;
-    bumpMap: THREE.CanvasTexture;
-  } | null = null;
+  private textures: RealisticTextures;
+  private stages: Partial<Record<StageKind, THREE.Group>> = {};
+  private hemiLight!: THREE.HemisphereLight;
+  private sunLight!: THREE.DirectionalLight;
   private brushedMetalTex: THREE.CanvasTexture | null = null;
   private glowSpriteTex: THREE.CanvasTexture | null = null;
 
@@ -402,10 +338,11 @@ export class FactoryScenes3D {
   private lastPresetId: CameraPresetId = 'iso';
   private userOrbited = false;
   private contextLost = false;
-  private stageDisposables: { dispose: () => void }[] = [];
 
   private resizeObserver: ResizeObserver;
   private rafId = 0;
+  private frameSum = 0;
+  private frameCount = 0;
   private lastTime = performance.now();
   private latestSnapshot: PLCSnapshot | null = null;
   private prevOutputs: boolean[] = Array(8).fill(false);
@@ -440,6 +377,8 @@ export class FactoryScenes3D {
   private conveyorRollers: THREE.Mesh[] = [];
   private conveyorBoxes: BoxEntity[] = [];
   private boxSpawnTimer = 0;
+  private binCrates: { mesh: THREE.Group; target: THREE.Vector3 }[] = [];
+  private binSlot = 0;
   private nextCrateIsMetal = createCrateSequence();
   private sensorBeamMesh: THREE.Mesh | null = null;
   private sensorLedMesh: THREE.Mesh | null = null;
@@ -483,6 +422,7 @@ export class FactoryScenes3D {
   private gateBeaconHalo: THREE.Sprite | null = null;
   private gateObstacleMesh: THREE.Group | null = null;
   private gateObstacleBlocking = false;
+  private gateWheels: THREE.Mesh[] = [];
 
   // Scene 4: Traffic state
   private trafficLenses: {
@@ -537,8 +477,7 @@ export class FactoryScenes3D {
     this.onContextLostChange = callbacks.onContextLostChange;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#090f1d');
-    this.scene.fog = new THREE.FogExp2('#090f1d', 0.028);
+    this.textures = createRealisticTextures();
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -556,7 +495,7 @@ export class FactoryScenes3D {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -571,7 +510,7 @@ export class FactoryScenes3D {
     const roomEnv = new RoomEnvironment();
     this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = 0.55;
     roomEnv.dispose();
     pmremGenerator.dispose();
 
@@ -632,7 +571,7 @@ export class FactoryScenes3D {
     this.particlePoints.frustumCulled = false;
     this.scene.add(this.particlePoints);
 
-    this.setupLightingAndStage();
+    this.setupLighting();
     this.scene.add(this.sceneGroup);
 
     this.bindPointerEvents();
@@ -643,53 +582,56 @@ export class FactoryScenes3D {
     this.animate();
   }
 
-  private setupLightingAndStage(): void {
-    const hemi = new THREE.HemisphereLight('#bae6fd', '#0f172a', 0.72);
-    this.scene.add(hemi);
+  private setupLighting(): void {
+    this.hemiLight = new THREE.HemisphereLight('#dfe9f2', '#5a554e', 0.7);
+    this.scene.add(this.hemiLight);
 
-    const dir = new THREE.DirectionalLight('#ffffff', 1.45);
-    dir.position.set(6, 10, 7);
-    dir.castShadow = true;
-    dir.shadow.mapSize.set(1024, 1024);
-    dir.shadow.camera.near = 1;
-    dir.shadow.camera.far = 28;
+    const sun = new THREE.DirectionalLight('#fff1dc', 2.4);
+    sun.position.set(6, 10, 7);
+    sun.castShadow = true;
+    // Phones and tablets start with the smaller shadow map
+    const shadowSize = window.matchMedia('(pointer: coarse)').matches ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 28;
     const d = 7;
-    dir.shadow.camera.left = -d;
-    dir.shadow.camera.right = d;
-    dir.shadow.camera.top = d;
-    dir.shadow.camera.bottom = -d;
-    dir.shadow.bias = -0.0005;
-    this.scene.add(dir);
+    sun.shadow.camera.left = -d;
+    sun.shadow.camera.right = d;
+    sun.shadow.camera.top = d;
+    sun.shadow.camera.bottom = -d;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.02;
+    sun.shadow.radius = 3;
+    this.scene.add(sun);
+    this.sunLight = sun;
 
-    const rim = new THREE.DirectionalLight('#38bdf8', 0.65);
-    rim.position.set(-6, 5, -6);
-    this.scene.add(rim);
+    const fill = new THREE.DirectionalLight('#bcd4ea', 0.5);
+    fill.position.set(-6, 5, -6);
+    this.scene.add(fill);
+  }
 
-    this.floorTextures = createConcreteTileTextures();
-    const floorGeo = new THREE.PlaneGeometry(36, 36);
-    const floorMat = new THREE.MeshStandardMaterial({
-      map: this.floorTextures.map,
-      roughnessMap: this.floorTextures.roughnessMap,
-      bumpMap: this.floorTextures.bumpMap,
-      bumpScale: 0.015,
-      roughness: 0.78,
-      metalness: 0.2,
+  /** Factory hall for indoor machines, daylight for the gate and the crossing. */
+  private showStage(kind: StageKind): void {
+    this.stages[kind] ??= buildStage(kind, this.textures);
+    for (const stage of Object.values(this.stages)) this.scene.remove(stage);
+    this.scene.add(this.stages[kind]);
+    const outdoor = kind !== 'hall';
+    const haze = outdoor ? '#c3cfd6' : '#59636b';
+    this.scene.background = new THREE.Color(haze);
+    this.scene.fog = new THREE.Fog(haze, outdoor ? 22 : 14, outdoor ? 62 : 46);
+    this.hemiLight.intensity = outdoor ? 0.8 : 0.6;
+    this.sunLight.intensity = outdoor ? 2.3 : 2.0;
+  }
+
+  private disposeTree(root: THREE.Object3D, withMaps = false): void {
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      mesh.geometry?.dispose();
+      for (const mat of [mesh.material ?? []].flat()) {
+        if (withMaps) (mat as THREE.MeshStandardMaterial).map?.dispose();
+        mat.dispose();
+      }
     });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    this.scene.add(floor);
-
-    const grid = new THREE.GridHelper(24, 24, '#1e3a5f', '#132138');
-    grid.position.y = 0.004;
-    this.scene.add(grid);
-
-    this.stageDisposables.push(floorGeo, floorMat, grid.geometry);
-    if (Array.isArray(grid.material)) {
-      this.stageDisposables.push(...grid.material);
-    } else {
-      this.stageDisposables.push(grid.material);
-    }
   }
 
   private createHaloSprite(colorHex: string, scale = 0.45): THREE.Sprite {
@@ -1064,6 +1006,7 @@ export class FactoryScenes3D {
     this.toggleStates = {};
     this.audio.setMotorHum(false);
     this.audio.setAlarmBuzzer(false);
+    this.showStage(id === 'gate' ? 'yard' : id === 'traffic' ? 'street' : 'hall');
 
     switch (id) {
       case 'conveyor':
@@ -1090,20 +1033,11 @@ export class FactoryScenes3D {
     while (this.sceneGroup.children.length > 0) {
       const child = this.sceneGroup.children[0];
       this.sceneGroup.remove(child);
-      child.traverse((obj) => {
-        if ((obj as THREE.Mesh).geometry) {
-          (obj as THREE.Mesh).geometry.dispose();
-        }
-        const mat = (obj as THREE.Mesh).material;
-        if (Array.isArray(mat)) {
-          mat.forEach((m) => m.dispose());
-        } else if (mat) {
-          mat.dispose();
-        }
-      });
+      this.disposeTree(child);
     }
     this.conveyorRollers = [];
     this.conveyorBoxes = [];
+    this.binCrates = [];
     this.trafficCars = [];
     this.cabinetLampMats = [];
     this.cabinetLampHalos = [];
@@ -1126,7 +1060,7 @@ export class FactoryScenes3D {
     const collar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.14, 0.16, 0.05, 24),
       new THREE.MeshStandardMaterial({
-        color: '#334155',
+        color: '#9aa0a5',
         metalness: 0.85,
         roughness: 0.25,
         bumpMap: this.brushedMetalTex,
@@ -1141,7 +1075,7 @@ export class FactoryScenes3D {
       new THREE.MeshStandardMaterial({
         color: colorHex,
         emissive: colorHex,
-        emissiveIntensity: 0.28,
+        emissiveIntensity: 0.12,
         roughness: 0.3,
         metalness: 0.15,
       })
@@ -1168,120 +1102,167 @@ export class FactoryScenes3D {
   // ===========================================================================
   private buildConveyorScene(): void {
     const steelMat = new THREE.MeshStandardMaterial({
-      color: '#475569',
-      metalness: 0.82,
-      roughness: 0.28,
+      color: '#8b9299',
+      metalness: 0.75,
+      roughness: 0.55,
+      roughnessMap: this.textures.wear,
       bumpMap: this.brushedMetalTex,
       bumpScale: 0.006,
     });
     const darkMat = new THREE.MeshStandardMaterial({
-      color: '#0f172a',
-      metalness: 0.55,
+      color: '#2b2e33',
+      metalness: 0.4,
       roughness: 0.5,
     });
 
-    // Safety Caution Floor Perimeter under Conveyor
-    const hazardTex = createHazardStripeTexture();
-    hazardTex.repeat.set(14, 1);
-    const safetyBorder = new THREE.Mesh(
-      new THREE.PlaneGeometry(7.8, 2.2),
-      new THREE.MeshStandardMaterial({
-        map: hazardTex,
-        roughness: 0.85,
-        metalness: 0.05,
-        transparent: true,
-        opacity: 0.28,
-      })
+    // Painted safety line around the machine
+    const paintMat = new THREE.MeshStandardMaterial({ color: '#d9a916', roughness: 0.75, roughnessMap: this.textures.wear });
+    for (const [w, d, x, z] of [
+      [8.4, 0.09, 0, -2.1],
+      [8.4, 0.09, 0, 3.7],
+      [0.09, 5.8, -4.2, 0.8],
+      [0.09, 5.8, 4.2, 0.8],
+    ]) {
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(w, d), paintMat);
+      line.rotation.x = -Math.PI / 2;
+      line.position.set(x, 0.01, z);
+      line.receiveShadow = true;
+      this.sceneGroup.add(line);
+    }
+    this.sceneGroup.add(
+      contactShadow(this.textures, 7.2, 1.3, 0, 0),
+      contactShadow(this.textures, 1.75, 1, 0.5, 3.03),
+      contactShadow(this.textures, 1.15, 0.52, -2.2, 1.55)
     );
-    safetyBorder.rotation.x = -Math.PI / 2;
-    safetyBorder.position.set(0, 0.008, 0);
-    this.sceneGroup.add(safetyBorder);
 
     // Main Conveyor Frame Rails (Brushed Aluminum)
-    const railGeo = new THREE.BoxGeometry(7.2, 0.18, 0.12);
-    const frontRail = new THREE.Mesh(railGeo, steelMat);
-    frontRail.position.set(0, 0.85, 0.65);
-    frontRail.castShadow = true;
+    const railGeo = bevelBox(7.2, 0.18, 0.12);
+    // The front rail is open where crates leave onto the chute
+    for (const [x1, x2] of [[-3.6, -0.24], [1.24, 3.6]]) {
+      const part = new THREE.Mesh(bevelBox(x2 - x1, 0.18, 0.12), steelMat);
+      part.position.set((x1 + x2) / 2, 0.85, 0.65);
+      part.castShadow = part.receiveShadow = true;
+      this.sceneGroup.add(part);
+    }
     const backRail = new THREE.Mesh(railGeo, steelMat);
     backRail.position.set(0, 0.85, -0.65);
     backRail.castShadow = true;
-    this.sceneGroup.add(frontRail, backRail);
+    this.sceneGroup.add(backRail);
 
     // Legs
-    const legGeo = new THREE.BoxGeometry(0.14, 0.85, 0.14);
+    const legGeo = bevelBox(0.14, 0.85, 0.14);
     [-3.1, 0, 3.1].forEach((lx) => {
       [-0.62, 0.62].forEach((lz) => {
         const leg = new THREE.Mesh(legGeo, darkMat);
         leg.position.set(lx, 0.425, lz);
         leg.castShadow = true;
-        this.sceneGroup.add(leg);
+        const foot = new THREE.Mesh(bevelBox(0.26, 0.03, 0.26, 0.008), steelMat);
+        foot.position.set(lx, 0.015, lz);
+        this.sceneGroup.add(leg, foot);
       });
     });
+
+    // Cross braces and geared drive motor
+    [-3.1, 0, 3.1].forEach((x) => {
+      const brace = new THREE.Mesh(bevelBox(0.07, 0.07, 1.2), darkMat);
+      brace.position.set(x, 0.3, 0);
+      this.sceneGroup.add(brace);
+    });
+    const motorMat = new THREE.MeshStandardMaterial({ color: '#3f6b57', roughness: 0.5, metalness: 0.3 });
+    const gearbox = new THREE.Mesh(bevelBox(0.34, 0.36, 0.26), motorMat);
+    gearbox.position.set(3.25, 0.76, -0.86);
+    const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.5, 24), motorMat);
+    motor.rotation.x = Math.PI / 2;
+    motor.position.set(3.25, 0.76, -1.22);
+    gearbox.castShadow = motor.castShadow = true;
+    this.sceneGroup.add(gearbox, motor);
+    for (let i = 0; i < 7; i++) {
+      const fin = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.009, 6, 24), motorMat);
+      fin.position.set(3.25, 0.76, -1.04 - i * 0.055);
+      this.sceneGroup.add(fin);
+    }
 
     // Animated Belt Surface
     this.conveyorBeltTex = createBeltTexture();
     const beltMat = new THREE.MeshStandardMaterial({
       map: this.conveyorBeltTex,
-      roughness: 0.78,
-      metalness: 0.15,
+      roughness: 0.92,
+      metalness: 0,
     });
-    const beltMesh = new THREE.Mesh(new THREE.BoxGeometry(7.0, 0.08, 1.15), beltMat);
+    const beltMesh = new THREE.Mesh(bevelBox(7.0, 0.08, 1.15), beltMat);
     beltMesh.position.set(0, 0.86, 0);
     beltMesh.receiveShadow = true;
     this.sceneGroup.add(beltMesh);
 
-    // 14 Rotating Chrome Rollers
+    // Chrome end rollers (the ones in between are hidden by the belt)
     const rollerGeo = new THREE.CylinderGeometry(0.08, 0.08, 1.18, 16);
     const rollerMat = new THREE.MeshStandardMaterial({
       color: '#cbd5e1',
       metalness: 0.92,
       roughness: 0.16,
     });
-    for (let i = 0; i < 14; i++) {
-      const rx = -3.3 + i * 0.51;
+    for (const rx of [-3.48, 3.48]) {
       const roller = new THREE.Mesh(rollerGeo, rollerMat);
       roller.rotation.x = Math.PI / 2;
-      roller.position.set(rx, 0.83, 0);
+      roller.position.set(rx, 0.8, 0);
       this.sceneGroup.add(roller);
       this.conveyorRollers.push(roller);
     }
 
     // Side Diverter Chute + Bin
     const chuteMat = new THREE.MeshStandardMaterial({
-      color: '#64748b',
-      metalness: 0.75,
-      roughness: 0.3,
+      color: '#a3a9ae',
+      metalness: 0.85,
+      roughness: 0.5,
+      roughnessMap: this.textures.wear,
       bumpMap: this.brushedMetalTex,
       bumpScale: 0.005,
     });
-    const chute = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.08, 1.9), chuteMat);
+    const chute = new THREE.Mesh(bevelBox(1.45, 0.08, 1.9), chuteMat);
     chute.position.set(0.5, 0.62, 1.6);
     chute.rotation.x = 0.22;
-    chute.receiveShadow = true;
+    chute.receiveShadow = chute.castShadow = true;
     this.sceneGroup.add(chute);
+    for (const x of [-0.24, 1.24]) {
+      const guard = new THREE.Mesh(bevelBox(0.05, 0.26, 1.9), chuteMat);
+      guard.position.set(x, 0.74, 1.6);
+      guard.rotation.x = 0.22;
+      guard.castShadow = true;
+      const post = new THREE.Mesh(bevelBox(0.08, 0.6, 0.08), darkMat);
+      post.position.set(x, 0.3, 1.5);
+      this.sceneGroup.add(guard, post);
+    }
 
-    const bin = new THREE.Mesh(
-      new THREE.BoxGeometry(1.65, 0.38, 1.15),
-      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55, metalness: 0.4 })
-    );
-    bin.position.set(0.5, 0.19, 2.78);
-    this.sceneGroup.add(bin);
+    // Open collection bin; diverted crates stay visible inside
+    const binMat = new THREE.MeshStandardMaterial({ color: '#2f5d86', roughness: 0.6, metalness: 0.1 });
+    for (const [w, h, d, x, y, z] of [
+      [1.75, 0.05, 0.95, 0.5, 0.04, 3.03],
+      [1.75, 0.36, 0.05, 0.5, 0.2, 2.56],
+      [1.75, 0.5, 0.05, 0.5, 0.27, 3.5],
+      [0.05, 0.5, 0.95, -0.37, 0.27, 3.03],
+      [0.05, 0.5, 0.95, 1.37, 0.27, 3.03],
+    ]) {
+      const side = new THREE.Mesh(bevelBox(w, h, d), binMat);
+      side.position.set(x, y, z);
+      side.castShadow = side.receiveShadow = true;
+      this.sceneGroup.add(side);
+    }
 
     // 1) Infrared Optical Sensor Bridge (I0.2) at x = 0.25
     const sensorHousing = new THREE.Mesh(
-      new THREE.BoxGeometry(0.22, 0.38, 0.22),
+      bevelBox(0.22, 0.38, 0.22),
       new THREE.MeshStandardMaterial({ color: '#f59e0b', metalness: 0.45, roughness: 0.35 })
     );
     sensorHousing.position.set(0.25, 1.08, -0.74);
     this.sceneGroup.add(sensorHousing);
 
-    const sensorReflector = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.24, 0.12), darkMat);
+    const sensorReflector = new THREE.Mesh(bevelBox(0.18, 0.24, 0.12), darkMat);
     sensorReflector.position.set(0.25, 1.08, 0.72);
     this.sceneGroup.add(sensorReflector);
 
     this.sensorBeamMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.018, 0.018, 1.38, 8),
-      new THREE.MeshBasicMaterial({ color: '#ef4444' })
+      new THREE.CylinderGeometry(0.008, 0.008, 1.38, 8),
+      new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.55 })
     );
     this.sensorBeamMesh.rotation.x = Math.PI / 2;
     this.sensorBeamMesh.position.set(0.25, 1.08, 0);
@@ -1296,7 +1277,7 @@ export class FactoryScenes3D {
 
     // 2) Inductive Metal Proximity Sensor (I0.4) mounted alongside at x = -0.35
     const metalMount = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2, 0.42, 0.2),
+      bevelBox(0.2, 0.42, 0.2),
       new THREE.MeshStandardMaterial({ color: '#0284c7', metalness: 0.65, roughness: 0.3 })
     );
     metalMount.position.set(-0.35, 1.08, -0.74);
@@ -1336,12 +1317,34 @@ export class FactoryScenes3D {
 
     // Pneumatic Pusher Piston (Q0.2) at x = 0.55
     const pistonMount = new THREE.Mesh(
-      new THREE.BoxGeometry(0.55, 0.42, 0.8),
-      new THREE.MeshStandardMaterial({ color: '#0284c7', metalness: 0.6, roughness: 0.35 })
+      bevelBox(0.55, 0.42, 0.8),
+      new THREE.MeshStandardMaterial({ color: '#aeb4b9', metalness: 0.7, roughness: 0.45, roughnessMap: this.textures.wear })
     );
     pistonMount.position.set(0.55, 1.08, -1.25);
     pistonMount.castShadow = true;
-    this.sceneGroup.add(pistonMount);
+    const pistonStand = new THREE.Mesh(bevelBox(0.3, 0.87, 0.3), darkMat);
+    pistonStand.position.set(0.55, 0.435, -1.25);
+    pistonStand.castShadow = true;
+    this.sceneGroup.add(pistonMount, pistonStand);
+    // Air lines from the cylinder down to the floor
+    for (const x of [0.42, 0.68]) {
+      const hose = new THREE.Mesh(
+        new THREE.TubeGeometry(
+          new THREE.CatmullRomCurve3([
+            new THREE.Vector3(x, 1.28, -1.45),
+            new THREE.Vector3(x, 1.42, -1.62),
+            new THREE.Vector3(x + 0.08, 0.7, -1.78),
+            new THREE.Vector3(x + 0.3, 0.02, -1.9),
+          ]),
+          24,
+          0.018,
+          8
+        ),
+        new THREE.MeshStandardMaterial({ color: '#2563a8', roughness: 0.4 })
+      );
+      hose.castShadow = true;
+      this.sceneGroup.add(hose);
+    }
 
     this.pusherRodGroup = new THREE.Group();
     this.pusherRodGroup.position.set(0.55, 1.08, -0.85);
@@ -1352,7 +1355,7 @@ export class FactoryScenes3D {
     rod.rotation.x = Math.PI / 2;
     rod.position.z = -0.35;
     const plate = new THREE.Mesh(
-      new THREE.BoxGeometry(0.68, 0.34, 0.09),
+      bevelBox(0.68, 0.34, 0.09),
       new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.35, metalness: 0.35 })
     );
     plate.position.z = 0.18;
@@ -1361,7 +1364,7 @@ export class FactoryScenes3D {
     this.sceneGroup.add(this.pusherRodGroup);
 
     // Control Pedestal with Start (I0.0), Stop (I0.1), Run Beacon (Q0.3)
-    const pedestal = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.05, 0.52), steelMat);
+    const pedestal = new THREE.Mesh(bevelBox(1.15, 1.05, 0.52), steelMat);
     pedestal.position.set(-2.2, 0.525, 1.55);
     pedestal.castShadow = true;
     this.sceneGroup.add(pedestal);
@@ -1411,42 +1414,27 @@ export class FactoryScenes3D {
 
     const grp = new THREE.Group();
     if (isMetal) {
-      // Brushed Metallic Crate with Riveted Trim
-      const crateMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.46, 0.42, 0.46),
-        new THREE.MeshStandardMaterial({
-          color: '#94a3b8',
-          roughness: 0.22,
-          metalness: 0.88,
-          bumpMap: this.brushedMetalTex,
-          bumpScale: 0.008,
-        })
-      );
-      crateMesh.castShadow = true;
-      crateMesh.receiveShadow = true;
-      const band = new THREE.Mesh(
-        new THREE.BoxGeometry(0.48, 0.08, 0.48),
-        new THREE.MeshStandardMaterial({ color: '#0ea5e9', metalness: 0.6, roughness: 0.3 })
-      );
-      grp.add(crateMesh, band);
+      // Steel transport case: ribbed shell with corner posts
+      const shellMat = new THREE.MeshStandardMaterial({
+        color: '#b4bac0',
+        roughness: 0.55,
+        roughnessMap: this.textures.wear,
+        metalness: 0.9,
+        bumpMap: this.brushedMetalTex,
+        bumpScale: 0.3,
+      });
+      const frameMat = new THREE.MeshStandardMaterial({ color: '#6d7479', roughness: 0.45, metalness: 0.8 });
+      const shell = new THREE.Mesh(bevelBox(0.44, 0.41, 0.44), shellMat);
+      shell.castShadow = shell.receiveShadow = true;
+      grp.add(shell);
+      grp.add(new THREE.Mesh(createCaseFrame(), frameMat));
     } else {
-      // Corrugated Cardboard Box with Packing Tape
-      const boxMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.46, 0.42, 0.46),
-        new THREE.MeshStandardMaterial({
-          color: '#c28e5c',
-          roughness: 0.88,
-          metalness: 0.04,
-        })
-      );
-      boxMesh.castShadow = true;
-      boxMesh.receiveShadow = true;
-      const tape = new THREE.Mesh(
-        new THREE.BoxGeometry(0.47, 0.03, 0.1),
-        new THREE.MeshStandardMaterial({ color: '#e2c799', roughness: 0.45 })
-      );
-      tape.position.y = 0.2;
-      grp.add(boxMesh, tape);
+      // Corrugated cardboard box with tape, label and handling marks
+      const side = new THREE.MeshStandardMaterial({ map: this.textures.cardboard, roughness: 0.92, metalness: 0 });
+      const top = new THREE.MeshStandardMaterial({ map: this.textures.cardboardTop, roughness: 0.92, metalness: 0 });
+      const boxMesh = new THREE.Mesh(bevelBox(0.46, 0.42, 0.46, 0.014), [side, side, top, top, side, side]);
+      boxMesh.castShadow = boxMesh.receiveShadow = true;
+      grp.add(boxMesh);
     }
 
     grp.position.set(xPos, 1.11, 0);
@@ -1464,6 +1452,17 @@ export class FactoryScenes3D {
       pushed: false,
       outcomeRecorded: false,
     });
+  }
+
+  /** Diverted crates settle in the bin; the oldest is taken away when it is full. */
+  private dropInBin(mesh: THREE.Group): void {
+    const slot = this.binSlot++ % 3;
+    if (this.binCrates.length === 3) {
+      const oldest = this.binCrates.shift()!;
+      this.sceneGroup.remove(oldest.mesh);
+      this.disposeTree(oldest.mesh);
+    }
+    this.binCrates.push({ mesh, target: new THREE.Vector3(0.5 + (slot - 1) * 0.54, 0.28, 3.02) });
   }
 
   private updateConveyorScene(
@@ -1587,10 +1586,9 @@ export class FactoryScenes3D {
         // Chute sliding & tilt physics
         box.z += box.vz * dt;
         if (box.z > 0.65) {
-          box.vy -= 6.2 * dt;
-          box.y = Math.max(0.52, box.y + box.vy * dt);
-          box.rotX = Math.min(0.45, box.rotX + dt * 1.4);
-          box.rotZ += (box.isMetal ? 0.6 : -0.8) * dt;
+          // Follow the chute surface at its real slope
+          box.y = 0.87 - (box.z - 1.6) * Math.tan(0.22);
+          box.rotX = Math.min(0.22, box.rotX + dt * 2.5);
         }
         if (box.z > 2.8) {
           toRemove.push(i);
@@ -1602,17 +1600,19 @@ export class FactoryScenes3D {
 
     for (let i = toRemove.length - 1; i >= 0; i--) {
       const idx = toRemove[i];
-      const targetMesh = this.conveyorBoxes[idx].mesh;
-      this.sceneGroup.remove(targetMesh);
-      targetMesh.traverse((o) => {
-        const m = o as THREE.Mesh;
-        m.geometry?.dispose();
-        if (m.material) {
-          if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
-          else m.material.dispose();
-        }
-      });
+      const { mesh: targetMesh, pushed } = this.conveyorBoxes[idx];
       this.conveyorBoxes.splice(idx, 1);
+      if (pushed) {
+        this.dropInBin(targetMesh);
+        continue;
+      }
+      this.sceneGroup.remove(targetMesh);
+      this.disposeTree(targetMesh);
+    }
+
+    for (const { mesh, target } of this.binCrates) {
+      mesh.position.lerp(target, Math.min(1, dt * 9));
+      mesh.rotation.x += (0 - mesh.rotation.x) * Math.min(1, dt * 9);
     }
 
     if (this.conveyorBoxes.length === 0) {
@@ -1653,26 +1653,48 @@ export class FactoryScenes3D {
   // ===========================================================================
   private buildTankScene(): void {
     const steelMat = new THREE.MeshStandardMaterial({
-      color: '#475569',
-      metalness: 0.84,
-      roughness: 0.25,
+      color: '#a9afb4',
+      metalness: 0.85,
+      roughness: 0.5,
+      roughnessMap: this.textures.wear,
       bumpMap: this.brushedMetalTex,
       bumpScale: 0.005,
     });
 
     const base = new THREE.Mesh(
-      new THREE.BoxGeometry(4.4, 0.28, 3.2),
-      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.82, metalness: 0.25 })
+      bevelBox(4.4, 0.28, 3.2),
+      new THREE.MeshStandardMaterial({ color: '#a5a49f', roughnessMap: this.textures.concreteRough, bumpMap: this.textures.concreteRough, bumpScale: 0.5, roughness: 1, metalness: 0 })
     );
     base.position.set(0, 0.14, 0);
-    base.receiveShadow = true;
-    this.sceneGroup.add(base);
+    base.receiveShadow = base.castShadow = true;
+    this.sceneGroup.add(base, contactShadow(this.textures, 4.4, 3.2, 0, 0));
 
     const bottomCap = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.15, 0.16, 32), steelMat);
     bottomCap.position.set(0, 0.36, 0);
     const topCap = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.12, 0.12, 32), steelMat);
     topCap.position.set(0, 2.9, 0);
+    bottomCap.castShadow = topCap.castShadow = true;
     this.sceneGroup.add(bottomCap, topCap);
+    // Clamp rings, tie rods and level scale
+    for (const y of [0.48, 1.65, 2.8]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.028, 10, 64), steelMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = y;
+      ring.castShadow = true;
+      this.sceneGroup.add(ring);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.5;
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 2.5, 10), steelMat);
+      rod.position.set(Math.cos(a) * 1.1, 1.64, Math.sin(a) * 1.1);
+      this.sceneGroup.add(rod);
+    }
+    const tickMat = new THREE.MeshBasicMaterial({ color: '#f4f4f0' });
+    for (let i = 0; i <= 10; i++) {
+      const tick = new THREE.Mesh(new THREE.BoxGeometry(i % 5 === 0 ? 0.2 : 0.11, 0.012, 0.01), tickMat);
+      tick.position.set(0, 0.44 + i * 0.235, 1.05);
+      this.sceneGroup.add(tick);
+    }
 
     // Glass Tank with PBR reflections
     const glassMat = new THREE.MeshPhysicalMaterial({
@@ -1696,13 +1718,15 @@ export class FactoryScenes3D {
       transparent: true,
       uniforms: {
         uTime: { value: 0 },
-        uColorDeep: { value: new THREE.Color('#0284c7') },
-        uColorTop: { value: new THREE.Color('#38bdf8') },
+        uColorDeep: { value: new THREE.Color('#1c5a78') },
+        uColorTop: { value: new THREE.Color('#5fa3b8') },
       },
       vertexShader: `
         uniform float uTime;
         varying vec2 vUv;
         varying float vWave;
+        varying vec3 vNormalV;
+        varying vec3 vViewPos;
         void main() {
           vUv = uv;
           vec3 pos = position;
@@ -1713,7 +1737,10 @@ export class FactoryScenes3D {
           } else {
             vWave = 0.0;
           }
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+          vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+          vViewPos = -mv.xyz;
+          vNormalV = normalMatrix * normal;
+          gl_Position = projectionMatrix * mv;
         }
       `,
       fragmentShader: `
@@ -1721,9 +1748,14 @@ export class FactoryScenes3D {
         uniform vec3 uColorTop;
         varying vec2 vUv;
         varying float vWave;
+        varying vec3 vNormalV;
+        varying vec3 vViewPos;
         void main() {
+          float rim = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewPos))), 3.0);
           vec3 col = mix(uColorDeep, uColorTop, clamp(vUv.y + vWave * 4.0, 0.0, 1.0));
-          gl_FragColor = vec4(col, 0.78);
+          gl_FragColor = vec4(col + rim * 0.35, 0.72 + rim * 0.2);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -1735,13 +1767,34 @@ export class FactoryScenes3D {
     this.waterMesh.position.set(0, 0.44, 0);
     this.sceneGroup.add(this.waterMesh);
 
-    const pipeMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.88, roughness: 0.22 });
+    const pipeMat = new THREE.MeshStandardMaterial({ color: '#b3b8bc', metalness: 0.85, roughness: 0.4, roughnessMap: this.textures.wear });
     const inletVert = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 2.8, 16), pipeMat);
     inletVert.position.set(-1.55, 1.7, 0);
     const inletHoriz = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.25, 16), pipeMat);
     inletHoriz.rotation.z = Math.PI / 2;
     inletHoriz.position.set(-0.98, 3.06, 0);
-    this.sceneGroup.add(inletVert, inletHoriz);
+    inletVert.castShadow = inletHoriz.castShadow = true;
+    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.125, 20, 16), pipeMat);
+    elbow.position.set(-1.55, 3.06, 0);
+    this.sceneGroup.add(inletVert, inletHoriz, elbow);
+    for (const y of [1.05, 2.6]) {
+      const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.05, 20), steelMat);
+      flange.position.set(-1.55, y, 0);
+      this.sceneGroup.add(flange);
+    }
+    const pumpMotorMat = new THREE.MeshStandardMaterial({ color: '#2c5f8a', roughness: 0.5, metalness: 0.3 });
+    const pumpMotor = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.62, 24), pumpMotorMat);
+    pumpMotor.rotation.x = Math.PI / 2;
+    pumpMotor.position.set(-1.55, 0.65, -0.42);
+    const pumpFoot = new THREE.Mesh(bevelBox(0.5, 0.18, 0.95), steelMat);
+    pumpFoot.position.set(-1.55, 0.37, -0.25);
+    pumpMotor.castShadow = pumpFoot.castShadow = true;
+    this.sceneGroup.add(pumpMotor, pumpFoot);
+    for (let i = 0; i < 8; i++) {
+      const fin = new THREE.Mesh(new THREE.TorusGeometry(0.205, 0.01, 6, 24), pumpMotorMat);
+      fin.position.set(-1.55, 0.65, -0.2 - i * 0.06);
+      this.sceneGroup.add(fin);
+    }
 
     this.pumpImpeller = new THREE.Group();
     this.pumpImpeller.position.set(-1.55, 0.65, 0.22);
@@ -1755,8 +1808,8 @@ export class FactoryScenes3D {
 
     for (let i = 0; i < 4; i++) {
       const blade = new THREE.Mesh(
-        new THREE.BoxGeometry(0.32, 0.05, 0.04),
-        new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.4 })
+        bevelBox(0.32, 0.05, 0.04),
+        new THREE.MeshStandardMaterial({ color: '#c9ced2', roughness: 0.3, metalness: 0.9 })
       );
       blade.rotation.z = (i * Math.PI) / 4;
       this.pumpImpeller.add(blade);
@@ -1765,7 +1818,7 @@ export class FactoryScenes3D {
 
     this.waterStreamMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.06, 0.08, 2.2, 12),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.72 })
+      new THREE.MeshStandardMaterial({ color: '#a8d3e0', roughness: 0.08, transparent: true, opacity: 0.6 })
     );
     this.waterStreamMesh.position.set(-0.38, 1.8, 0);
     this.waterStreamMesh.visible = false;
@@ -1777,7 +1830,7 @@ export class FactoryScenes3D {
     this.sceneGroup.add(drainPipe);
 
     this.drainValveHandle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.32, 0.06, 0.08),
+      bevelBox(0.32, 0.06, 0.08),
       new THREE.MeshStandardMaterial({ color: '#ef4444', roughness: 0.35 })
     );
     this.drainValveHandle.position.set(1.45, 0.62, 0);
@@ -1785,7 +1838,7 @@ export class FactoryScenes3D {
 
     this.drainStreamMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.06, 0.08, 0.4, 12),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.75 })
+      new THREE.MeshStandardMaterial({ color: '#a8d3e0', roughness: 0.08, transparent: true, opacity: 0.6 })
     );
     this.drainStreamMesh.position.set(1.92, 0.3, 0);
     this.drainStreamMesh.visible = false;
@@ -1825,7 +1878,7 @@ export class FactoryScenes3D {
     this.tankAlarmLight.position.set(0, 3.3, 0);
     this.sceneGroup.add(this.tankAlarmLight);
 
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.28, 0.56), steelMat);
+    const panel = new THREE.Mesh(bevelBox(1.1, 0.28, 0.56), steelMat);
     panel.position.set(0, 0.42, 1.35);
     this.sceneGroup.add(panel);
     this.createPedestalButton(-0.28, 0.56, 1.35, '#22c55e', 0, true);
@@ -1960,21 +2013,22 @@ export class FactoryScenes3D {
   // SCENE 3: FACTORY MOTORIZED GATE
   // ===========================================================================
   private buildGateScene(): void {
-    const concreteMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.88 });
+    const concreteMat = new THREE.MeshStandardMaterial({ map: this.textures.asphalt, roughness: 0.95 });
     const steelMat = new THREE.MeshStandardMaterial({
-      color: '#64748b',
-      metalness: 0.8,
-      roughness: 0.28,
+      color: '#8e959b',
+      metalness: 0.7,
+      roughness: 0.55,
+      roughnessMap: this.textures.wear,
       bumpMap: this.brushedMetalTex,
       bumpScale: 0.005,
     });
 
-    const road = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.12, 3.2), concreteMat);
+    const road = new THREE.Mesh(scaleUv(new THREE.BoxGeometry(4.4, 0.12, 24), 4.4, 24), concreteMat);
     road.position.set(0, 0.06, 0);
     road.receiveShadow = true;
     this.sceneGroup.add(road);
 
-    const pillarGeo = new THREE.BoxGeometry(0.45, 2.2, 0.45);
+    const pillarGeo = bevelBox(0.45, 2.2, 0.45);
     const leftPillar = new THREE.Mesh(pillarGeo, steelMat);
     leftPillar.position.set(-1.95, 1.1, 0);
     leftPillar.castShadow = true;
@@ -1983,20 +2037,59 @@ export class FactoryScenes3D {
     rightPillar.castShadow = true;
     this.sceneGroup.add(leftPillar, rightPillar);
 
-    const track = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.08, 0.16), steelMat);
+    const track = new THREE.Mesh(bevelBox(7.2, 0.08, 0.16), steelMat);
     track.position.set(1.4, 0.14, 0);
     this.sceneGroup.add(track);
 
     this.gateLeafGroup = new THREE.Group();
     const stripeTex = createHazardStripeTexture();
-    const leaf = new THREE.Mesh(
-      new THREE.BoxGeometry(3.4, 1.65, 0.12),
-      new THREE.MeshStandardMaterial({ map: stripeTex, roughness: 0.42, metalness: 0.28 })
-    );
-    leaf.position.set(0, 1.0, 0);
-    leaf.castShadow = true;
-    this.gateLeafGroup.add(leaf);
+    stripeTex.repeat.set(4, 0.35);
+    const part = (w: number, h: number, x: number, y: number, mat: THREE.Material, d = 0.1) => {
+      const m = new THREE.Mesh(bevelBox(w, h, d), mat);
+      m.position.set(x, y, 0);
+      m.castShadow = m.receiveShadow = true;
+      this.gateLeafGroup!.add(m);
+    };
+    const leafMat = new THREE.MeshStandardMaterial({ color: '#46525c', roughness: 0.5, metalness: 0.4 });
+    part(3.4, 0.1, 0, 1.8, leafMat);
+    part(3.4, 0.1, 0, 0.62, leafMat);
+    part(0.1, 1.6, -1.65, 1.0, leafMat);
+    part(0.1, 1.6, 1.65, 1.0, leafMat);
+    const bars = Array.from({ length: 21 }, (_, i): [number, number, number] => [-1.5 + i * 0.15, 1.2, 0]);
+    this.gateLeafGroup.add(copies(new THREE.BoxGeometry(0.035, 1.15, 0.035), leafMat, bars, true));
+    part(3.4, 0.34, 0, 0.42, new THREE.MeshStandardMaterial({ map: stripeTex, roughness: 0.6 }), 0.11);
+    this.gateWheels = [-1.3, 1.3].map((x) => {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.07, 6), leafMat);
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.set(x, 0.24, 0);
+      this.gateLeafGroup!.add(wheel);
+      return wheel;
+    });
     this.sceneGroup.add(this.gateLeafGroup);
+
+    // Chain-link fence, drive unit and shadows under the posts
+    const linkTex = this.textures.chainLink;
+    linkTex.repeat.set(60, 11);
+    const linkMat = new THREE.MeshStandardMaterial({ map: linkTex, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.5 });
+    for (const [x, z] of [[-7.2, 0], [7.2, -0.3]]) {
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(10, 1.8), linkMat);
+      mesh.position.set(x, 1.0, z);
+      this.sceneGroup.add(mesh);
+      for (let i = 0; i <= 4; i++) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.0, 10), steelMat);
+        post.position.set(x - 5 + i * 2.5, 1.0, z);
+        post.castShadow = true;
+        this.sceneGroup.add(post);
+      }
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 10, 10), steelMat);
+      rail.rotation.z = Math.PI / 2;
+      rail.position.set(x, 1.9, z);
+      this.sceneGroup.add(rail);
+    }
+    const drive = new THREE.Mesh(bevelBox(0.42, 0.55, 0.34, 0.05), new THREE.MeshStandardMaterial({ color: '#d5d2c8', roughness: 0.55 }));
+    drive.position.set(2.5, 0.3, 0.42);
+    drive.castShadow = true;
+    this.sceneGroup.add(drive, contactShadow(this.textures, 1, 0.46, -2.3, 1.35, 0.13));
 
     this.gateOpenLed = new THREE.MeshStandardMaterial({ color: '#1e293b', emissive: '#22c55e', emissiveIntensity: 0.1 });
     this.gateClosedLed = new THREE.MeshStandardMaterial({ color: '#1e293b', emissive: '#22c55e', emissiveIntensity: 0.1 });
@@ -2011,7 +2104,7 @@ export class FactoryScenes3D {
       emissive: '#22c55e',
       emissiveIntensity: 0.95,
     });
-    const photoBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 3.5, 8), this.gatePhotoBeamMat);
+    const photoBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 3.5, 8), this.gatePhotoBeamMat);
     photoBeam.rotation.z = Math.PI / 2;
     photoBeam.position.set(0, 0.52, 0.35);
     this.sceneGroup.add(photoBeam);
@@ -2031,8 +2124,8 @@ export class FactoryScenes3D {
 
     this.gateObstacleMesh = new THREE.Group();
     const crate = new THREE.Mesh(
-      new THREE.BoxGeometry(0.55, 0.55, 0.55),
-      new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.55 })
+      bevelBox(0.55, 0.55, 0.55),
+      new THREE.MeshStandardMaterial({ color: '#e2661c', roughness: 0.7, roughnessMap: this.textures.wear })
     );
     crate.castShadow = true;
     this.gateObstacleMesh.add(crate);
@@ -2045,7 +2138,7 @@ export class FactoryScenes3D {
       baseY: 0.4,
     });
 
-    const ped = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.95, 0.46), steelMat);
+    const ped = new THREE.Mesh(bevelBox(1.0, 0.95, 0.46), steelMat);
     ped.position.set(-2.3, 0.475, 1.35);
     this.sceneGroup.add(ped);
     this.createPedestalButton(-2.52, 0.95, 1.35, '#22c55e', 0, false);
@@ -2073,6 +2166,7 @@ export class FactoryScenes3D {
 
     if (this.gateLeafGroup) {
       this.gateLeafGroup.position.x = this.gatePosition * 3.35;
+      for (const wheel of this.gateWheels) wheel.rotation.y = (this.gatePosition * 3.35) / 0.09;
     }
 
     const isOpened = this.gatePosition >= 0.98;
@@ -2119,23 +2213,70 @@ export class FactoryScenes3D {
   // SCENE 4: SMART TRAFFIC INTERSECTION
   // ===========================================================================
   private buildTrafficScene(): void {
-    const roadMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.88 });
-    const lineMat = new THREE.MeshBasicMaterial({ color: '#e2e8f0' });
+    const roadTex = this.textures.asphalt;
+    const roadMat = new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.95 });
+    const lineMat = new THREE.MeshStandardMaterial({ color: '#e6e6e0', roughness: 0.8 });
 
-    const nsRoad = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.06, 12), roadMat);
+    const nsRoad = new THREE.Mesh(scaleUv(new THREE.BoxGeometry(2.6, 0.06, 40), 2.6, 40), roadMat);
     nsRoad.position.y = 0.03;
     nsRoad.receiveShadow = true;
-    const ewRoad = new THREE.Mesh(new THREE.BoxGeometry(12, 0.06, 2.6), roadMat);
+    const ewRoad = new THREE.Mesh(scaleUv(new THREE.BoxGeometry(40, 0.06, 2.6), 40, 2.6), roadMat);
     ewRoad.position.y = 0.035;
     ewRoad.receiveShadow = true;
     this.sceneGroup.add(nsRoad, ewRoad);
 
-    for (let i = -0.9; i <= 0.9; i += 0.45) {
-      const s1 = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.07, 0.75), lineMat);
-      s1.position.set(i, 0.04, 1.85);
-      const s2 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.07, 0.22), lineMat);
-      s2.position.set(1.85, 0.04, i);
-      this.sceneGroup.add(s1, s2);
+    const markings = new Map<string, [number, number, number][]>();
+    const mark = (w: number, d: number, x: number, z: number) => {
+      const key = `${w}x${d}`;
+      markings.set(key, [...(markings.get(key) ?? []), [x, 0.072, z]]);
+    };
+    for (const side of [-1, 1]) {
+      for (let i = -1.08; i <= 1.09; i += 0.36) {
+        mark(0.18, 0.65, i, side * 1.8);
+        mark(0.65, 0.18, side * 1.8, i);
+      }
+      for (let p = 3; p < 18; p += 1.2) {
+        mark(0.06, 0.6, 0, side * p);
+        mark(0.6, 0.06, side * p, 0);
+      }
+    }
+    mark(1.15, 0.12, -0.65, -2.3); // stop lines
+    mark(0.12, 1.15, -2.3, 0.65);
+    for (const [key, places] of markings) {
+      const [w, d] = key.split('x').map(Number);
+      const painted = copies(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), lineMat, places);
+      painted.receiveShadow = true;
+      this.sceneGroup.add(painted);
+    }
+
+    // Raised pavements with kerbs, and a few trees away from the camera corner
+    const paveMat = new THREE.MeshStandardMaterial({ map: this.textures.concrete, color: '#d2cfc8', roughness: 0.95 });
+    const kerbMat = new THREE.MeshStandardMaterial({ color: '#b5b3ac', roughness: 0.9 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#5b4633', roughness: 1 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: '#4f7038', roughness: 1, flatShading: true });
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const kerb = new THREE.Mesh(bevelBox(3.3, 0.12, 3.3, 0.03), kerbMat);
+        kerb.position.set(sx * 2.97, 0.06, sz * 2.97);
+        const pave = new THREE.Mesh(scaleUv(bevelBox(3.12, 0.13, 3.12, 0.02), 1, 1, 6), paveMat);
+        pave.position.set(sx * 2.97, 0.062, sz * 2.97);
+        kerb.receiveShadow = pave.receiveShadow = true;
+        this.sceneGroup.add(kerb, pave);
+        if (sx > 0 && sz > 0) continue;
+        for (const [dx, dz] of [[5.4, 2.4], [3.8, 5.2]]) {
+          const h = 0.9 + Math.random() * 0.4;
+          const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, h, 8), trunkMat);
+          trunk.position.set(sx * dx, h / 2, sz * dz);
+          trunk.castShadow = true;
+          this.sceneGroup.add(trunk);
+          for (const [ox, oy, r] of [[0, 0.25, 0.5], [0.25, 0, 0.36], [-0.24, 0.05, 0.38]]) {
+            const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), leafMat);
+            crown.position.set(sx * dx + ox, h + oy, sz * dz + ox * 0.6);
+            crown.castShadow = true;
+            this.sceneGroup.add(crown);
+          }
+        }
+      }
     }
 
     const createSignalHead = (x: number, z: number, rotY: number, isNS: boolean) => {
@@ -2144,15 +2285,16 @@ export class FactoryScenes3D {
       grp.rotation.y = rotY;
       const pole = new THREE.Mesh(
         new THREE.CylinderGeometry(0.06, 0.08, 2.4, 12),
-        new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.8, roughness: 0.28 })
+        new THREE.MeshStandardMaterial({ color: '#5d6367', metalness: 0.7, roughness: 0.5 })
       );
       pole.position.y = 1.2;
       grp.add(pole);
 
       const box = new THREE.Mesh(
-        new THREE.BoxGeometry(0.36, 0.95, 0.28),
-        new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.45, metalness: 0.4 })
+        bevelBox(0.36, 0.95, 0.28),
+        new THREE.MeshStandardMaterial({ color: '#25282b', roughness: 0.6, metalness: 0.1 })
       );
+      box.castShadow = pole.castShadow = true;
       box.position.y = 2.3;
       grp.add(box);
 
@@ -2163,8 +2305,18 @@ export class FactoryScenes3D {
           emissiveIntensity: 0.05,
         });
         const lens = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 14), mat);
-        lens.position.set(0, ly, 0.14);
-        grp.add(lens);
+        lens.position.set(0, ly, 0.1);
+        const visor = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.125, 0.125, 0.09, 20, 1, true, Math.PI / 2, Math.PI),
+          new THREE.MeshStandardMaterial({ color: '#1c1e20', roughness: 0.8, side: THREE.DoubleSide })
+        );
+        visor.rotation.x = Math.PI / 2;
+        visor.position.set(0, ly, 0.18);
+        visor.castShadow = true;
+        // Same lamp on the rear, facing the oncoming traffic
+        const rearLens = new THREE.Mesh(lens.geometry, mat);
+        rearLens.position.set(0, ly, -0.1);
+        grp.add(lens, visor, rearLens);
 
         const halo = this.createHaloSprite(color, 0.45);
         halo.position.set(0, ly, 0.22);
@@ -2199,36 +2351,53 @@ export class FactoryScenes3D {
     createSignalHead(1.6, -1.6, Math.PI / 2, false);
 
     const pedBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.95, 0.95, 0.45),
-      new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.65 })
+      bevelBox(0.95, 0.95, 0.45),
+      new THREE.MeshStandardMaterial({ color: '#8b9299', metalness: 0.6, roughness: 0.55 })
     );
     pedBox.position.set(-2.3, 0.475, 2.3);
     this.sceneGroup.add(pedBox);
     this.createPedestalButton(-2.5, 0.95, 2.3, '#38bdf8', 0, false);
     this.createPedestalButton(-2.1, 0.95, 2.3, '#ef4444', 1, true);
 
-    const mkCar = (color: string, axis: 'NS' | 'EW', dir: 1 | -1, startPos: number) => {
+    const mkCar = (color: string, axis: 'NS' | 'EW', startPos: number) => {
       const car = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.55, 0.3, 0.95),
-        new THREE.MeshStandardMaterial({ color, roughness: 0.25, metalness: 0.65 })
-      );
-      body.position.y = 0.22;
-      body.castShadow = true;
-      const cabin = new THREE.Mesh(
-        new THREE.BoxGeometry(0.45, 0.22, 0.5),
-        new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.15, metalness: 0.2 })
-      );
-      cabin.position.y = 0.44;
-      car.add(body, cabin);
+      const paint = new THREE.MeshPhysicalMaterial({ color, roughness: 0.4, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.08 });
+      const glass = new THREE.MeshStandardMaterial({ color: '#1b2328', roughness: 0.08, metalness: 0.4 });
+      const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        car.add(m);
+        return m;
+      };
+      const body = add(bevelBox(0.54, 0.2, 1.16, 0.06), paint, 0, 0.21, 0);
+      const cabin = add(bevelBox(0.47, 0.2, 0.62, 0.07), glass, 0, 0.36, -0.06);
+      add(bevelBox(0.42, 0.03, 0.42, 0.012), paint, 0, 0.465, -0.07);
+      body.castShadow = cabin.castShadow = true;
+      const tyre = new THREE.MeshStandardMaterial({ color: '#17181a', roughness: 0.95 });
+      const rim = new THREE.MeshStandardMaterial({ color: '#c2c6ca', roughness: 0.3, metalness: 0.9 });
+      const wheels: THREE.Mesh[] = [];
+      for (const x of [-0.25, 0.25]) {
+        for (const z of [-0.36, 0.36]) {
+          const w = add(new THREE.CylinderGeometry(0.105, 0.105, 0.09, 20), tyre, x, 0.105, z);
+          w.rotation.z = Math.PI / 2;
+          const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.1, 5), rim);
+          w.add(hub);
+          wheels.push(w);
+        }
+        add(bevelBox(0.12, 0.05, 0.03), new THREE.MeshBasicMaterial({ color: '#fff7dd' }), x * 0.72, 0.24, 0.575);
+      }
+      const brakeMat = new THREE.MeshStandardMaterial({ color: '#5a0f0f', emissive: '#ff2a1a', emissiveIntensity: 0.1 });
+      for (const x of [-0.18, 0.18]) add(bevelBox(0.12, 0.05, 0.03), brakeMat, x, 0.25, -0.575);
 
       if (axis === 'EW') car.rotation.y = Math.PI / 2;
       this.sceneGroup.add(car);
-      this.trafficCars.push({ mesh: car, axis, dir, pos: startPos, speed: 2.4 });
+      this.trafficCars.push({ mesh: car, axis, pos: startPos, speed: 0, wheels, brakeMat });
     };
 
-    mkCar('#38bdf8', 'NS', 1, -4.5);
-    mkCar('#f97316', 'EW', 1, -4.2);
+    mkCar('#2f6f9f', 'NS', -6);
+    mkCar('#d8d9d6', 'NS', -11);
+    mkCar('#a8322a', 'EW', -5);
+    mkCar('#3a3d40', 'EW', -12.5);
 
     this.tagAnchors = [
       { id: 'tr-i00', address: 'I0.0', label: 'Crosswalk', kind: 'input', worldPos: new THREE.Vector3(-2.5, 1.25, 2.3) },
@@ -2264,12 +2433,21 @@ export class FactoryScenes3D {
     applyLens(this.trafficLenses.ewGreen, this.trafficHalos.ewGreen, ewG, '#22c55e');
 
     for (const car of this.trafficCars) {
+      // Brake smoothly for a red light or the car in front, then pull away again
       const canGo = car.axis === 'NS' ? nsG : ewG;
-      const beforeStopLine = car.pos > -2.5 && car.pos < -1.75;
-      if (canGo || !beforeStopLine) {
-        car.pos += car.speed * car.dir * dt;
-        if (car.pos > 5.5) car.pos = -5.5;
+      let room = !canGo && car.pos < TRAFFIC_STOP_POS + 0.05 ? TRAFFIC_STOP_POS - car.pos : Infinity;
+      for (const other of this.trafficCars) {
+        if (other === car || other.axis !== car.axis) continue;
+        const gap = (other.pos - car.pos + TRAFFIC_LOOP) % TRAFFIC_LOOP;
+        room = Math.min(room, gap - 1.6);
       }
+      const wanted = Math.min(2.8, Math.sqrt(2 * 2.6 * Math.max(0, room - 0.02)));
+      const braking = wanted < car.speed - 0.01 || wanted < 0.05;
+      car.speed = wanted < car.speed ? wanted : Math.min(wanted, car.speed + 1.7 * dt);
+      car.pos += car.speed * dt;
+      if (car.pos > TRAFFIC_LOOP / 2) car.pos -= TRAFFIC_LOOP;
+      car.brakeMat.emissiveIntensity = braking ? 2.2 : 0.1;
+      for (const wheel of car.wheels) wheel.rotation.x += (car.speed * dt) / 0.105;
       if (car.axis === 'NS') {
         car.mesh.position.set(-0.55, 0.06, car.pos);
       } else {
@@ -2285,9 +2463,10 @@ export class FactoryScenes3D {
   // ===========================================================================
   private buildCabinetScene(): void {
     const steelMat = new THREE.MeshStandardMaterial({
-      color: '#64748b',
-      metalness: 0.88,
-      roughness: 0.22,
+      color: '#b9bdbd',
+      metalness: 0.35,
+      roughness: 0.6,
+      roughnessMap: this.textures.wear,
       bumpMap: this.brushedMetalTex,
       bumpScale: 0.006,
     });
@@ -2297,27 +2476,48 @@ export class FactoryScenes3D {
       roughness: 0.5,
     });
 
-    const stand = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.65, 0.9), darkTrim);
+    const stand = new THREE.Mesh(bevelBox(2.8, 0.65, 0.9), darkTrim);
     stand.position.set(0, 0.325, 0);
     this.sceneGroup.add(stand);
 
-    const enclosure = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.3, 1.05), steelMat);
+    const enclosure = new THREE.Mesh(bevelBox(3.2, 2.3, 1.05), steelMat);
     enclosure.position.set(0, 1.8, 0);
     enclosure.castShadow = true;
     this.sceneGroup.add(enclosure);
 
     const facePlate = new THREE.Mesh(
-      new THREE.BoxGeometry(2.92, 2.02, 0.05),
+      bevelBox(2.92, 2.02, 0.05),
       new THREE.MeshStandardMaterial({
-        color: '#1e293b',
-        metalness: 0.55,
-        roughness: 0.4,
+        color: '#a7acae',
+        metalness: 0.6,
+        roughness: 0.6,
+        roughnessMap: this.textures.wear,
         bumpMap: this.brushedMetalTex,
         bumpScale: 0.004,
       })
     );
     facePlate.position.set(0, 1.8, 0.53);
-    this.sceneGroup.add(facePlate);
+    this.sceneGroup.add(facePlate, contactShadow(this.textures, 2.8, 0.9, 0, 0));
+    // Face plate screws, door hinges, and cable conduits
+    const boltMat = new THREE.MeshStandardMaterial({ color: '#6f7579', metalness: 0.9, roughness: 0.35 });
+    for (const x of [-1.38, 1.38]) {
+      for (const y of [0.88, 1.8, 2.72]) {
+        const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.02, 6), boltMat);
+        screw.rotation.x = Math.PI / 2;
+        screw.position.set(x, y, 0.562);
+        this.sceneGroup.add(screw);
+      }
+    }
+    for (const y of [1.0, 2.6]) {
+      const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.22, 12), boltMat);
+      hinge.position.set(-1.62, y, 0.45);
+      this.sceneGroup.add(hinge);
+    }
+    for (const x of [-1.0, -0.75, -0.5]) {
+      const conduit = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 5, 14), boltMat);
+      conduit.position.set(x, 5.4, -0.2);
+      this.sceneGroup.add(conduit);
+    }
 
     const lampColors = ['#22c55e', '#f59e0b', '#38bdf8', '#ef4444'];
     lampColors.forEach((col, idx) => {
@@ -2330,7 +2530,9 @@ export class FactoryScenes3D {
       });
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 18, 18), mat);
       lamp.position.set(x, 2.42, 0.58);
-      this.sceneGroup.add(lamp);
+      const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.025, 10, 28), steelMat);
+      bezel.position.set(x, 2.42, 0.57);
+      this.sceneGroup.add(lamp, bezel);
       this.cabinetLampMats.push(mat);
 
       const halo = this.createHaloSprite(col, 0.58);
@@ -2367,7 +2569,7 @@ export class FactoryScenes3D {
     );
     knobBody.rotation.x = Math.PI / 2;
     const knobPointer = new THREE.Mesh(
-      new THREE.BoxGeometry(0.028, 0.1, 0.03),
+      bevelBox(0.028, 0.1, 0.03),
       new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 0.9 })
     );
     knobPointer.position.set(0, 0.05, 0.06);
@@ -2400,7 +2602,9 @@ export class FactoryScenes3D {
       );
       btn.rotation.x = Math.PI / 2;
       btn.position.set(x, 1.18, 0.59);
-      this.sceneGroup.add(btn);
+      const btnRing = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.022, 10, 28), steelMat);
+      btnRing.position.set(x, 1.18, 0.57);
+      this.sceneGroup.add(btn, btnRing);
       this.interactiveControls.push({
         mesh: btn,
         inputIndex: idx,
@@ -2510,10 +2714,31 @@ export class FactoryScenes3D {
     }
   }
 
+  /** Lowers resolution, then shadow detail, on devices that stay below ~35 fps. */
+  private adaptQuality(frameMs: number): void {
+    if (document.hidden || frameMs > 250) return; // tab was paused, not slow
+    this.frameSum += frameMs;
+    this.frameCount += 1;
+    if (this.frameSum < 2000) return;
+    const average = this.frameSum / this.frameCount;
+    this.frameSum = this.frameCount = 0;
+    if (average < 28) return;
+    const ratio = this.renderer.getPixelRatio();
+    const shadow = this.sunLight.shadow;
+    if (ratio > 1) {
+      this.renderer.setPixelRatio(Math.max(1, ratio * 0.75));
+    } else if (shadow.mapSize.x > 1024) {
+      shadow.mapSize.set(1024, 1024);
+      shadow.map?.dispose();
+      shadow.map = null;
+    }
+  }
+
   private animate = (): void => {
     this.rafId = requestAnimationFrame(this.animate);
     if (this.contextLost) return;
     const now = performance.now();
+    this.adaptQuality(now - this.lastTime);
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
     const elapsed = now / 1000;
@@ -2572,16 +2797,11 @@ export class FactoryScenes3D {
     const dom = this.renderer.domElement as unknown as { _cleanupPointers?: () => void };
     dom._cleanupPointers?.();
     this.clearSceneGroup();
-    for (const d of this.stageDisposables) {
-      d.dispose();
-    }
-    this.stageDisposables = [];
     this.particleGeo.dispose();
     (this.particlePoints.material as THREE.Material).dispose();
     this.envRenderTarget?.dispose();
-    this.floorTextures?.map.dispose();
-    this.floorTextures?.roughnessMap.dispose();
-    this.floorTextures?.bumpMap.dispose();
+    for (const stage of Object.values(this.stages)) this.disposeTree(stage, true);
+    Object.values(this.textures).forEach((t: THREE.Texture) => t.dispose());
     this.brushedMetalTex?.dispose();
     this.glowSpriteTex?.dispose();
     this.controls.dispose();

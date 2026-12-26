@@ -54,7 +54,8 @@ src/
 ├── data/
 │   └── PLCProjects.ts                # 7 demos & 9 challenge missions
 ├── three/
-│   └── FactoryScenes3D.ts            # 5 Three.js interactive factory scenes
+│   ├── FactoryScenes3D.ts            # 5 Three.js interactive factory scenes
+│   └── realism.ts                    # Procedural material textures & scene surroundings
 ├── components/
 │   ├── LadderEditor.tsx              # Rung editor, bypass/reorder/duplicate, inspector
 │   ├── WorkbenchHUD.tsx              # Top bar, Fault Lab, Quick I/O, export dialogs
