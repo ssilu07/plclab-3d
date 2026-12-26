@@ -164,6 +164,7 @@ dialog.hmi-sheet-dialog {
     min-height: 0;
     height: 100%;
     width: var(--split-w, 45%);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .workbench-pane-ladder {

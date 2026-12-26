@@ -989,7 +989,7 @@ export default function App() {
             expandMode === 'ladder'
               ? 'hidden'
               : expandMode === '3d'
-                ? 'h-full w-full'
+                ? 'safe-area-bottom h-full w-full'
                 : 'workbench-pane-3d'
           }`}
         >
